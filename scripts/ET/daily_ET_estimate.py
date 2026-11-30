@@ -826,7 +826,7 @@ def estimate_ET_White_Duke_Sy(
                 
             # Apply Duke's equation
             depth_factor = 1.0 - ((ha_eff / wt_depth_cm) ** lam)
-            layer_sy = max_sy * depth_factor
+            layer_sy = max(0.0, max_sy * depth_factor)
             daily_et = layer_sy * (row["R_mm"] + row["S_mm"])
 
 
