@@ -511,7 +511,7 @@ def estimate_ET_White_constant_Sy(daily_df) -> pd.DataFrame:
     
     # Calculate daily ET
     df["ET_gw_mm"] = df["Sy_star"] * (df["R_mm"] + df["S_mm"])
-    df["ET_gw_mm"] = df["ET_gw_mm"].clip(lower=0)   
+    df["ET_gw_mm"] = df["ET_gw_mm"] 
     
     # JN 11/26/26 redundant, already updated wells
     # Validate/correct well_ids
@@ -565,7 +565,7 @@ def estimate_ET_White_wavg_Sy(daily_df: pd.DataFrame, sy_df: pd.DataFrame) -> pd
 
     # Calculate daily ET
     df["ET_gw_mm"] = df["Sy_star"] * (df["R_mm"] + df["S_mm"])
-    df["ET_gw_mm"] = df["ET_gw_mm"].clip(lower=0)
+    df["ET_gw_mm"] = df["ET_gw_mm"]
     
     # JN 11/26/26 redundant, already updated/validated well_ids
     # Validate/correct well_ids
@@ -794,28 +794,28 @@ def estimate_ET_White_Duke_Sy(
             # Bypasses PET and Duke's equation entirely.
             daily_et = layer_sy * (row["R_mm"] + row["S_mm"])
             
-        elif wt_depth_cm <= ha_eff:
-            # REGIME 1: Normal soil saturated to surface
-            # TODO: Soil only saturated to surface if wt_depth_cm <= 0
-            #       Otherwise,if wt_depth_cm <= ha_eff,
-            #       Would Sy be 0 or Sy_a?
-            #       Should be based on soil texture in delta_z,
-            #       the profile within change in WT depth for that day,
-            #       or delta_z + h_eff, the full region of drainage.
-            layer_sy = 0.0
+        # elif wt_depth_cm <= ha_eff:
+        #     # REGIME 1: Normal soil saturated to surface
+        #     # TODO: Soil only saturated to surface if wt_depth_cm <= 0
+        #     #       Otherwise,if wt_depth_cm <= ha_eff,
+        #     #       Would Sy be 0 or Sy_a?
+        #     #       Should be based on soil texture in delta_z,
+        #     #       the profile within change in WT depth for that day,
+        #     #       or delta_z + h_eff, the full region of drainage.
+        #     layer_sy = 0.0
             
-            pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
-            station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
+        #     pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
+        #     station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
             
-            if pd.notna(pet_val):
-                daily_et = pet_val
-            elif pd.notna(station_pet_val):
-                daily_et = station_pet_val
-            else:
-                raise ValueError(
-                    f"DATA ERROR: Missing both local and station PET data for well '{current_well}' "
-                    f"on {current_date} during a surface-saturated event."
-                )
+        #     if pd.notna(pet_val):
+        #         daily_et = pet_val
+        #     elif pd.notna(station_pet_val):
+        #         daily_et = station_pet_val
+        #     else:
+        #         raise ValueError(
+        #             f"DATA ERROR: Missing both local and station PET data for well '{current_well}' "
+        #             f"on {current_date} during a surface-saturated event."
+        #         )
                 
         else:
             # REGIME 2: Normal soil unsaturated drainage
@@ -851,7 +851,7 @@ def estimate_ET_White_Duke_Sy(
     # Attach the arrays of calculated values as new columns 
     df['Sy_star'] = calculated_sy_list 
     df['ET_gw_mm'] = calculated_et_list
-    df["ET_gw_mm"] = df["ET_gw_mm"].clip(lower=0)
+    df["ET_gw_mm"] = df["ET_gw_mm"]
     df['method_id'] = METHOD_ID
     
     
@@ -1088,14 +1088,14 @@ def estimate_ET_White_VG_Smoothed(
         raw_daily_et = layer_sy * (row["R_mm_smooth"] + row["S_mm_smooth"])
         
         # Prevent ET from dropping below zero due to noise or sudden positive storage fluctuations.
-        daily_et = max(0.0, raw_daily_et)
+        # daily_et = max(0.0, raw_daily_et)
         
         # # Cap the calculated evapotranspiration so it does not exceed the maximum atmospheric demand (PET).
         # if pd.notna(active_pet):
         #     daily_et = min(daily_et, active_pet)
 
         calculated_sy_list.append(layer_sy)
-        calculated_et_list.append(daily_et)
+        calculated_et_list.append( raw_daily_et )
 
     df['Sy_star'] = calculated_sy_list 
     df['ET_gw_mm'] = calculated_et_list
@@ -2440,13 +2440,18 @@ def get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observatio
             
         texture_code = str(layer.iloc[0]['soil_texture_code']).strip()
         
-        if texture_code in ['GR', 'HO']:
+        if texture_code in ['GR']:
             # Only the 1 cm slice directly at the water table actually drains.
             # All gravel slices above it are already dry and contribute 0.0.
             if z >= wt_depth_cm:
-                total_effective_sy += 0.23
+                total_effective_sy += 0.20
             continue
-            
+        
+        if texture_code in ['HO']:
+            if z >= wt_depth_cm:
+                total_effective_sy += 0.15
+            continue
+
         # Ensure the soil texture exists in the van Genuchten lookup table to avoid silent failures.
         if texture_code not in vg_lookup:
             raise KeyError(f"DATA ERROR: Soil code '{texture_code}' not in lookup.")
@@ -2588,14 +2593,14 @@ def estimate_ET_White_VG_Smoothed(
         raw_daily_et = layer_sy * (row["R_mm_smooth"] + row["S_mm_smooth"])
         
         # Prevent ET from dropping below zero due to noise or sudden positive storage fluctuations.
-        daily_et = max(0.0, raw_daily_et)
+        # daily_et = max(0.0, raw_daily_et)
         
         # # Cap the calculated evapotranspiration so it does not exceed the maximum atmospheric demand (PET).
         # if pd.notna(active_pet):
         #     daily_et = min(daily_et, active_pet)
 
         calculated_sy_list.append(layer_sy)
-        calculated_et_list.append(daily_et)
+        calculated_et_list.append(raw_daily_et)
 
     df['Sy_star'] = calculated_sy_list 
     df['ET_gw_mm'] = calculated_et_list
@@ -2615,7 +2620,6 @@ def estimate_ET_White_VG_Smoothed(
             "gw_00"
         ]
     ]
-
 def plot_ET_methods_side_by_side(
     compiled_ET_df: pd.DataFrame, 
     PET_well_df: pd.DataFrame, 
@@ -2624,12 +2628,17 @@ def plot_ET_methods_side_by_side(
     year: int, 
     soil_df: pd.DataFrame = None,
     save_dir=None,
-    weather_df: pd.DataFrame = None
+    weather_df: pd.DataFrame = None,
+    precip_df: pd.DataFrame = None,
+    precip_threshold_mm: float = 1.0,
+    recovery_days: int = 3,
+    well_depth_buffer_mm: float = WELL_DEPTH_BUFFER_mm
 ):
     """
-    Plots proportional Net ET bars for all methods side-by-side (horizontally).
-    The top row displays the ET methods, and the bottom row displays the aligned 
-    groundwater and soil data for each corresponding column.
+    Plots proportional Net ET bars for all methods stacked vertically,
+    with a single shared groundwater and soil horizon plot at the very bottom.
+    Includes full-height background bars for precipitation exclusion days and dry well days,
+    and places legends outside the plot area.
     """
     # Filter by year and calculate proportions
     ET_df = process_date_and_year(compiled_ET_df.copy(), 'date', year)
@@ -2652,38 +2661,97 @@ def plot_ET_methods_side_by_side(
     station_subset = pet_station_df[['date_dt', 'PET_mm_day']].rename(columns={'PET_mm_day': 'PET_station_mm_day'})
     ET_df = ET_df.merge(station_subset, how='left', on='date_dt')
 
+    # ---- PREPARE PRECIPITATION EXCLUSION MASK ----
+    precip_excluded_dates = set()
+    if precip_df is not None and not precip_df.empty:
+        p_df = precip_df.copy()
+        p_df['date_dt'] = pd.to_datetime(p_df['date'])
+        p_df = p_df[p_df['date_dt'].dt.year == year].sort_values('date_dt').reset_index(drop=True)
+        high_precip = p_df['precip_mm_day'] >= precip_threshold_mm
+        window_size = recovery_days + 1
+        p_df['exclude_ET'] = high_precip.rolling(window=window_size, min_periods=1).max().astype(bool)
+        precip_excluded_dates = set(p_df.loc[p_df['exclude_ET'], 'date_dt'])
+
+    # ---- PREPARE MAX WELL DEPTHS FOR DRY WELL MASK ----
+    max_depths_dict = {}
+    if soil_df is not None and not soil_df.empty:
+        max_depths = soil_df.groupby("well_id")["stop_depth_cm"].max().reset_index()
+        max_depths["total_well_depth_mm"] = max_depths["stop_depth_cm"] * 10.0
+        
+        if groundwater_max_filepath.exists():
+            max_depth_alt = pd.read_csv(groundwater_max_filepath)
+            max_depth_alt["well_max_depth_mm"] = max_depth_alt["well_max_cm"] * 10.0
+            max_depths = max_depths.set_index("well_id")
+            max_depth_alt = max_depth_alt.set_index("well_id")
+            max_depths.update(
+                max_depth_alt.rename(columns={"well_max_depth_mm": "total_well_depth_mm"})
+            )
+            max_depths = max_depths.reset_index()
+            
+        max_depths_dict = max_depths.set_index("well_id")["total_well_depth_mm"].to_dict()
+
     methods = ET_df['method_id'].dropna().unique()
     num_methods = len(methods)
+    total_rows = num_methods + 1  # N ET panels on top + 1 shared GW/Soil panel at bottom
 
     # Generate a figure for each well
     for well_id, well_df in ET_df.groupby('well_id'):
         well_gw = gw_df[gw_df['well_id'] == well_id].sort_values('date_dt')
         
-        # Create a grid: 2 rows (ET top, GW bottom), N columns (one for each method)
+        # Determine dry well dates for this well using midnight gw_00
+        dry_dates = set()
+        if well_id in max_depths_dict and 'gw_00' in well_df.columns:
+            dry_threshold_mm = max_depths_dict[well_id] - well_depth_buffer_mm
+            dry_rows = well_df[well_df['gw_00'] >= dry_threshold_mm]
+            dry_dates = set(dry_rows['date_dt'])
+
+        # Stack vertically with compact height to prevent oversized image buffers
         fig, axes = plt.subplots(
-            2, num_methods, 
-            figsize=(5 * num_methods, 8), 
-            sharex=True, 
-            sharey='row' # Shared Y axes horizontally so heights are directly comparable
+            total_rows, 1, 
+            figsize=(11, 2.2 * total_rows), 
+            sharex=True
         )
         
-        # Ensure axes is a 2D array even if there's only 1 method
-        if num_methods == 1:
-            axes = np.array([[axes[0]], [axes[1]]])
+        if total_rows == 1:
+            axes = [axes]
             
-        fig.suptitle(f'ET_gw Method Comparison - {well_id} ({year})', fontsize=16, fontweight='bold')
+        fig.suptitle(f'ET_gw Method Comparison - {well_id} ({year})', fontsize=14, fontweight='bold', y=0.98)
 
+        # ---- TOP N ROWS: ET METHODS ----
         for i, method_id in enumerate(methods):
-            ax1 = axes[0, i]
-            ax3 = axes[1, i]
-            
+            ax = axes[i]
             method_df = well_df[well_df['method_id'] == method_id].sort_values('date_dt')
             dates = method_df['date_dt'].tolist()
             ET_net = method_df['ET_gw_mm']
 
-            # ---- TOP ROW (ax1): ET BARS & PET ----
+            # 1. Plot Full-Height Indicators (Precip Exclusion & Dry Well) behind bars
+            all_dates = sorted(set(dates) | precip_excluded_dates | dry_dates)
+            if dates:
+                min_d, max_d = min(dates), max(dates)
+                all_dates = [d for d in all_dates if min_d <= d <= max_d]
+
+            precip_labeled = False
+            dry_labeled = False
+            for d in all_dates:
+                d_start = d - pd.Timedelta(hours=12)
+                d_end = d + pd.Timedelta(hours=12)
+                
+                if d in dry_dates:
+                    ax.axvspan(
+                        d_start, d_end, color='mistyrose', alpha=0.85, zorder=0,
+                        label='Dry Well (Masked)' if not dry_labeled else ""
+                    )
+                    dry_labeled = True
+                elif d in precip_excluded_dates:
+                    ax.axvspan(
+                        d_start, d_end, color='deepskyblue', alpha=0.35, zorder=0,
+                        label='Precip / Recovery (Masked)' if not precip_labeled else ""
+                    )
+                    precip_labeled = True
+
+            # 2. Plot ET Bars
             if method_df[['S_mm', 'R_mm']].isna().all().all() or method_id == "Shaw_Eq17":
-                ax1.bar(dates, ET_net, width=1.0, color='mediumpurple', label='Total ET')
+                ax.bar(dates, ET_net, width=0.85, color='mediumpurple', label='Total ET', zorder=2)
             else:
                 total_abs = method_df['S_mm_proportion'].abs() + method_df['R_mm_proportion'].abs()
                 s_prop = np.where(total_abs == 0, 0, method_df['S_mm_proportion'].abs() / total_abs)
@@ -2692,81 +2760,109 @@ def plot_ET_methods_side_by_side(
                 s_bar_heights = ET_net * s_prop
                 r_bar_heights = ET_net * r_prop
 
-                ax1.bar(dates, s_bar_heights, width=1.0, color='teal', label='Storage')
-                ax1.bar(dates, r_bar_heights, bottom=s_bar_heights, width=1.0, color='cornflowerblue', label='Recharge')
+                ax.bar(dates, s_bar_heights, width=0.85, color='teal', label='Storage', zorder=2)
+                ax.bar(dates, r_bar_heights, bottom=s_bar_heights, width=0.85, color='cornflowerblue', label='Recharge', zorder=2)
 
+            # 3. Plot PET Lines
             if 'PET_mm_day' in method_df.columns:
-                ax1.plot(dates, method_df['PET_mm_day'], color='crimson', linewidth=2, label='PET (mm)')
+                ax.plot(dates, method_df['PET_mm_day'], color='crimson', linewidth=1.8, label='PET (mm)', zorder=3)
 
             if 'PET_station_mm_day' in method_df.columns:
-                ax1.plot(dates, method_df['PET_station_mm_day'], color='darkred', linestyle=':', linewidth=2, label='Station PET')   
+                ax.plot(dates, method_df['PET_station_mm_day'], color='darkred', linestyle=':', linewidth=1.8, label='Station PET', zorder=3)   
 
-            ax1.axhline(0, color='black', linewidth=0.5)
-            ax1.set_title(method_id, fontsize=12, fontweight='bold')
-            if i == 0: ax1.set_ylabel('ET_gw (mm)')
+            ax.axhline(0, color='black', linewidth=0.6, zorder=1)
+            ax.set_title(method_id, fontsize=11, fontweight='bold', loc='left')
+            ax.set_ylabel('ET_gw (mm)')
+            ax.grid(True, axis='y', linestyle=':', alpha=0.5)
 
-            # ---- BOTTOM ROW (ax3): GROUNDWATER & SOIL ----
-            if not well_gw.empty:
-                ax3.plot(well_gw['date_dt'], well_gw['ground_to_water_m'], color='navy', linewidth=1.2, label='10-Min Water Level', zorder=2)
-                
-                if soil_df is not None:
-                    well_soil = soil_df[soil_df['well_id'] == well_id].copy()
-                    
-                    if not well_soil.empty:
-                        well_soil = well_soil.drop_duplicates(
-                            subset=['stop_depth_cm', 'soil_texture_code', 'gravel_amount_percent']
-                        ).sort_values('stop_depth_cm')
-                        
-                        last_depth = -999  
-                        x_pos = 0.01       
-                        
-                        for _, row in well_soil.iterrows():
-                            depth_m = row['stop_depth_cm'] / 100.0
-                            texture = f"{row['soil_texture_code']} {row['gravel_amount_percent']}"
-                            
-                            if abs(depth_m - last_depth) < 0.06:
-                                x_pos += 0.09 
-                            else:
-                                x_pos = 0.01  
-                            
-                            ax3.axhline(depth_m, color='red', linestyle='--', linewidth=1.0, zorder=3)
-                            # Only label soil horizons on the far left plot to avoid clutter
-                            if i == 0:
-                                ax3.text(x_pos, depth_m, texture, 
-                                         transform=ax3.get_yaxis_transform(), 
-                                         color='red', fontsize=8, fontweight='bold', 
-                                         va='bottom', ha='left', zorder=4)
-                            last_depth = depth_m  
-                            
-            if i == 0 and not ax3.yaxis_inverted():
-                ax3.invert_yaxis()
-                
-            if i == 0: ax3.set_ylabel('Depth to Water (m)')
-            ax3.set_xlabel('Date')
-            ax3.grid(True, linestyle=':', alpha=0.6)
+        # Collect unique legend handles across all ET panels and place off-plot on the top right
+        et_handles, et_labels = [], []
+        for i in range(num_methods):
+            for h, l in zip(*axes[i].get_legend_handles_labels()):
+                if l and l not in et_labels:
+                    et_handles.append(h)
+                    et_labels.append(l)
+        axes[0].legend(
+            et_handles, et_labels,
+            loc='upper left', bbox_to_anchor=(1.01, 1.0),
+            frameon=True, fontsize=8.5
+        )
+
+        # ---- BOTTOM ROW: SHARED GROUNDWATER & SOIL HORIZONS ----
+        ax_gw = axes[-1]
+        if not well_gw.empty:
+            ax_gw.plot(well_gw['date_dt'], well_gw['ground_to_water_m'], color='navy', linewidth=1.2, label='10-Min Water Level', zorder=2)
             
-            auto_locator = mdates.AutoDateLocator(minticks=3, maxticks=6)
-            ax3.xaxis.set_major_locator(auto_locator)
-            ax3.xaxis.set_major_formatter(mdates.AutoDateFormatter(auto_locator))
-            plt.setp(ax3.get_xticklabels(), rotation=45, ha='right')
+            if soil_df is not None:
+                well_soil = soil_df[soil_df['well_id'] == well_id].copy()
+                
+                if not well_soil.empty:
+                    well_soil = well_soil.drop_duplicates(
+                        subset=['stop_depth_cm', 'soil_texture_code', 'gravel_amount_percent']
+                    ).sort_values('stop_depth_cm')
+                    
+                    last_depth = -999  
+                    x_pos = 0.01       
+                    horizon_labeled = False
+                    
+                    for _, row in well_soil.iterrows():
+                        depth_m = row['stop_depth_cm'] / 100.0
+                        texture = f"{row['soil_texture_code']} {row['gravel_amount_percent']}"
+                        
+                        if abs(depth_m - last_depth) < 0.06:
+                            x_pos += 0.09 
+                        else:
+                            x_pos = 0.01  
+                        
+                        ax_gw.axhline(
+                            depth_m, color='red', linestyle='--', linewidth=1.0, zorder=3,
+                            label='Soil Horizon Boundary' if not horizon_labeled else ""
+                        )
+                        horizon_labeled = True
+                        
+                        ax_gw.text(x_pos, depth_m, texture, 
+                                   transform=ax_gw.get_yaxis_transform(), 
+                                   color='red', fontsize=8, fontweight='bold', 
+                                   va='bottom', ha='left', zorder=4)
+                        last_depth = depth_m  
 
-            # Consolidate legend on the first column
-            if i == 0:
-                lines_1, labels_1 = ax1.get_legend_handles_labels()
-                lines_3, labels_3 = ax3.get_legend_handles_labels()
-                ax1.legend(lines_1, labels_1, loc='upper left')
-                ax3.legend(lines_3, labels_3, loc='lower left')
+            # Also plot max well depth / dry threshold line if available
+            if well_id in max_depths_dict:
+                dry_m = (max_depths_dict[well_id] - well_depth_buffer_mm) / 1000.0
+                ax_gw.axhline(dry_m, color='darkorange', linestyle='-.', linewidth=1.1, zorder=3, label='Dry Well Threshold')
 
-        plt.tight_layout()
+        if not ax_gw.yaxis_inverted():
+            ax_gw.invert_yaxis()
+            
+        ax_gw.set_title('Groundwater Depth & Soil Profile', fontsize=11, fontweight='bold', loc='left')
+        ax_gw.set_ylabel('Depth to Water (m)')
+        ax_gw.set_xlabel('Date')
+        ax_gw.grid(True, linestyle=':', alpha=0.6)
+        
+        auto_locator = mdates.AutoDateLocator(minticks=5, maxticks=12)
+        ax_gw.xaxis.set_major_locator(auto_locator)
+        ax_gw.xaxis.set_major_formatter(mdates.AutoDateFormatter(auto_locator))
+        plt.setp(ax_gw.get_xticklabels(), rotation=30, ha='right')
+
+        # Place groundwater legend completely off the plot to the right
+        ax_gw.legend(
+            loc='upper left', bbox_to_anchor=(1.01, 1.0),
+            frameon=True, fontsize=8.5
+        )
+
+        # Reserve right margin for off-plot legends and avoid bbox_inches='tight' canvas bloat
+        fig.subplots_adjust(left=0.07, right=0.78, top=0.93, bottom=0.08, hspace=0.28)
 
         if save_dir is not None:
             save_path = Path(save_dir)
             save_path.mkdir(parents=True, exist_ok=True)
-            fname = f"ET_comparison_{well_id}_{year}.png"
-            fig.savefig(save_path / fname, format="png", bbox_inches="tight", dpi=300)
+            clean_well_id = str(well_id).strip().replace("/", "_").replace("\\", "_")
+            fname = f"ET_comparison_{clean_well_id}_{year}.png"
+            fig.savefig(str(save_path / fname), format="png", dpi=150)
             plt.close(fig)
         else:
             plt.show()
+
 def plot_K_methods_side_by_side(
     compiled_ET_df: pd.DataFrame,
     PET_well_df: pd.DataFrame,
@@ -2775,12 +2871,17 @@ def plot_K_methods_side_by_side(
     year: int,
     soil_df: pd.DataFrame = None,
     save_dir=None,
+    precip_df: pd.DataFrame = None,
+    precip_threshold_mm: float = 1.0,
+    recovery_days: int = 3,
+    well_depth_buffer_mm: float = WELL_DEPTH_BUFFER_mm
 ):
     """
-    Plots daily K (ET / PET) as a line graph for all methods side-by-side (horizontally),
-    leaving gaps blank where K is NaN or 0.
-    The top row displays K = ET / PET, and the bottom row displays the aligned
-    groundwater and soil data for each corresponding column.
+    Plots daily K (ET / PET) as a line graph for all methods stacked vertically,
+    leaving gaps blank where K is NaN or 0, with a single shared groundwater and 
+    soil horizon plot at the very bottom.
+    Includes full-height background bars for precipitation exclusion days and dry well days,
+    and places legends outside the plot area.
     """
     # Filter by year
     ET_df = process_date_and_year(compiled_ET_df.copy(), 'date', year)
@@ -2811,38 +2912,97 @@ def plot_K_methods_side_by_side(
         np.nan
     )
 
+    # ---- PREPARE PRECIPITATION EXCLUSION MASK ----
+    precip_excluded_dates = set()
+    if precip_df is not None and not precip_df.empty:
+        p_df = precip_df.copy()
+        p_df['date_dt'] = pd.to_datetime(p_df['date'])
+        p_df = p_df[p_df['date_dt'].dt.year == year].sort_values('date_dt').reset_index(drop=True)
+        high_precip = p_df['precip_mm_day'] >= precip_threshold_mm
+        window_size = recovery_days + 1
+        p_df['exclude_ET'] = high_precip.rolling(window=window_size, min_periods=1).max().astype(bool)
+        precip_excluded_dates = set(p_df.loc[p_df['exclude_ET'], 'date_dt'])
+
+    # ---- PREPARE MAX WELL DEPTHS FOR DRY WELL MASK ----
+    max_depths_dict = {}
+    if soil_df is not None and not soil_df.empty:
+        max_depths = soil_df.groupby("well_id")["stop_depth_cm"].max().reset_index()
+        max_depths["total_well_depth_mm"] = max_depths["stop_depth_cm"] * 10.0
+
+        if groundwater_max_filepath.exists():
+            max_depth_alt = pd.read_csv(groundwater_max_filepath)
+            max_depth_alt["well_max_depth_mm"] = max_depth_alt["well_max_cm"] * 10.0
+            max_depths = max_depths.set_index("well_id")
+            max_depth_alt = max_depth_alt.set_index("well_id")
+            max_depths.update(
+                max_depth_alt.rename(columns={"well_max_depth_mm": "total_well_depth_mm"})
+            )
+            max_depths = max_depths.reset_index()
+
+        max_depths_dict = max_depths.set_index("well_id")["total_well_depth_mm"].to_dict()
+
     methods = ET_df['method_id'].dropna().unique()
     num_methods = len(methods)
+    total_rows = num_methods + 1  # N K-panels on top + 1 shared GW/Soil panel at bottom
 
     for well_id, well_df in ET_df.groupby('well_id'):
         well_gw = gw_df[gw_df['well_id'] == well_id].sort_values('date_dt')
 
+        # Determine dry well dates for this well using midnight gw_00
+        dry_dates = set()
+        if well_id in max_depths_dict and 'gw_00' in well_df.columns:
+            dry_threshold_mm = max_depths_dict[well_id] - well_depth_buffer_mm
+            dry_rows = well_df[well_df['gw_00'] >= dry_threshold_mm]
+            dry_dates = set(dry_rows['date_dt'])
+
+        # Stack vertically with compact height to prevent oversized image buffers
         fig, axes = plt.subplots(
-            2, num_methods,
-            figsize=(5 * num_methods, 8),
-            sharex=True,
-            sharey='row'
+            total_rows, 1,
+            figsize=(11, 2.2 * total_rows),
+            sharex=True
         )
 
-        if num_methods == 1:
-            axes = np.array([[axes[0]], [axes[1]]])
+        if total_rows == 1:
+            axes = [axes]
 
-        fig.suptitle(f'Crop/Groundwater Coefficient (K = ET / PET) - {well_id} ({year})', fontsize=16, fontweight='bold')
+        fig.suptitle(f'K = ET / PET - {well_id} ({year})', fontsize=14, fontweight='bold', y=0.98)
 
+        # ---- TOP N ROWS: K = ET / PET ----
         for i, method_id in enumerate(methods):
-            ax1 = axes[0, i]
-            ax3 = axes[1, i]
-
+            ax = axes[i]
             method_df = well_df[well_df['method_id'] == method_id].sort_values('date_dt')
+            dates = method_df['date_dt'].tolist()
 
-            # ---- TOP ROW (ax1): K = ET / PET (LINE GRAPH) ----
+            # 1. Plot Full-Height Indicators (Precip Exclusion & Dry Well) behind data
+            all_dates = sorted(set(dates) | precip_excluded_dates | dry_dates)
+            if dates:
+                min_d, max_d = min(dates), max(dates)
+                all_dates = [d for d in all_dates if min_d <= d <= max_d]
+
+            precip_labeled = False
+            dry_labeled = False
+            for d in all_dates:
+                d_start = d - pd.Timedelta(hours=12)
+                d_end = d + pd.Timedelta(hours=12)
+
+                if d in dry_dates:
+                    ax.axvspan(
+                        d_start, d_end, color='mistyrose', alpha=0.85, zorder=0,
+                        label='Dry Well (Masked)' if not dry_labeled else ""
+                    )
+                    dry_labeled = True
+                elif d in precip_excluded_dates:
+                    ax.axvspan(
+                        d_start, d_end, color='deepskyblue', alpha=0.35, zorder=0,
+                        label='Precip / Recovery (Masked)' if not precip_labeled else ""
+                    )
+                    precip_labeled = True
+            # 2. Plot K = ET / PET (Line Graph with blanks for 0 and NaN)
             full_dates = pd.date_range(method_df['date_dt'].min(), method_df['date_dt'].max(), freq='D')
             method_daily = method_df.set_index('date_dt').reindex(full_dates)
-
-            # Replace 0 with NaN so both 0 and NaN values are left completely blank
             k_series = method_daily['K'].replace(0, np.nan)
 
-            ax1.plot(
+            ax.plot(
                 method_daily.index,
                 k_series,
                 color='steelblue',
@@ -2850,72 +3010,99 @@ def plot_K_methods_side_by_side(
                 linewidth=1.5,
                 marker='o',
                 markersize=2.5,
-                label='K (ET / PET)'
+                label='K (ET / PET)',
+                zorder=3
             )
 
-            ax1.axhline(1.0, color='crimson', linestyle='--', linewidth=1.2, label='K = 1.0 (ET = PET)')
-            ax1.axhline(0.0, color='black', linewidth=0.5)
-            ax1.set_title(method_id, fontsize=12, fontweight='bold')
-            if i == 0:
-                ax1.set_ylabel('K (ET / PET)')
+            ax.axhline(1.0, color='crimson', linestyle='--', linewidth=1.2, label='K = 1.0 (ET = PET)', zorder=2)
+            ax.axhline(0.0, color='black', linewidth=0.6, zorder=1)
+            ax.set_title(method_id, fontsize=11, fontweight='bold', loc='left')
+            ax.set_ylabel('K (ET / PET)')
+            ax.grid(True, axis='y', linestyle=':', alpha=0.5)
 
-            # ---- BOTTOM ROW (ax3): GROUNDWATER & SOIL ----
-            if not well_gw.empty:
-                ax3.plot(well_gw['date_dt'], well_gw['ground_to_water_m'], color='navy', linewidth=1.2, label='10-Min Water Level', zorder=2)
+        # Collect unique legend handles across all K panels and place off-plot on the top right
+        k_handles, k_labels = [], []
+        for i in range(num_methods):
+            for h, l in zip(*axes[i].get_legend_handles_labels()):
+                if l and l not in k_labels:
+                    k_handles.append(h)
+                    k_labels.append(l)
+        axes[0].legend(
+            k_handles, k_labels,
+            loc='upper left', bbox_to_anchor=(1.01, 1.0),
+            frameon=True, fontsize=8.5
+        )
 
-                if soil_df is not None:
-                    well_soil = soil_df[soil_df['well_id'] == well_id].copy()
-                    if not well_soil.empty:
-                        well_soil = well_soil.drop_duplicates(
-                            subset=['stop_depth_cm', 'soil_texture_code', 'gravel_amount_percent']
-                        ).sort_values('stop_depth_cm')
+        # ---- BOTTOM ROW: SHARED GROUNDWATER & SOIL HORIZONS ----
+        ax_gw = axes[-1]
+        if not well_gw.empty:
+            ax_gw.plot(well_gw['date_dt'], well_gw['ground_to_water_m'], color='navy', linewidth=1.2, label='10-Min Water Level', zorder=2)
 
-                        last_depth = -999
-                        x_pos = 0.01
+            if soil_df is not None:
+                well_soil = soil_df[soil_df['well_id'] == well_id].copy()
+                if not well_soil.empty:
+                    well_soil = well_soil.drop_duplicates(
+                        subset=['stop_depth_cm', 'soil_texture_code', 'gravel_amount_percent']
+                    ).sort_values('stop_depth_cm')
 
-                        for _, row in well_soil.iterrows():
-                            depth_m = row['stop_depth_cm'] / 100.0
-                            texture = f"{row['soil_texture_code']} {row['gravel_amount_percent']}"
+                    last_depth = -999
+                    x_pos = 0.01
+                    horizon_labeled = False
 
-                            if abs(depth_m - last_depth) < 0.06:
-                                x_pos += 0.09
-                            else:
-                                x_pos = 0.01
+                    for _, row in well_soil.iterrows():
+                        depth_m = row['stop_depth_cm'] / 100.0
+                        texture = f"{row['soil_texture_code']} {row['gravel_amount_percent']}"
 
-                            ax3.axhline(depth_m, color='red', linestyle='--', linewidth=1.0, zorder=3)
-                            if i == 0:
-                                ax3.text(x_pos, depth_m, texture,
-                                         transform=ax3.get_yaxis_transform(),
-                                         color='red', fontsize=8, fontweight='bold',
-                                         va='bottom', ha='left', zorder=4)
-                            last_depth = depth_m
+                        if abs(depth_m - last_depth) < 0.06:
+                            x_pos += 0.09
+                        else:
+                            x_pos = 0.01
 
-            if i == 0 and not ax3.yaxis_inverted():
-                ax3.invert_yaxis()
+                        ax_gw.axhline(
+                            depth_m, color='red', linestyle='--', linewidth=1.0, zorder=3,
+                            label='Soil Horizon Boundary' if not horizon_labeled else ""
+                        )
+                        horizon_labeled = True
 
-            if i == 0:
-                ax3.set_ylabel('Depth to Water (m)')
-            ax3.set_xlabel('Date')
-            ax3.grid(True, linestyle=':', alpha=0.6)
+                        ax_gw.text(x_pos, depth_m, texture,
+                                   transform=ax_gw.get_yaxis_transform(),
+                                   color='red', fontsize=8, fontweight='bold',
+                                   va='bottom', ha='left', zorder=4)
+                        last_depth = depth_m
 
-            auto_locator = mdates.AutoDateLocator(minticks=3, maxticks=6)
-            ax3.xaxis.set_major_locator(auto_locator)
-            ax3.xaxis.set_major_formatter(mdates.AutoDateFormatter(auto_locator))
-            plt.setp(ax3.get_xticklabels(), rotation=45, ha='right')
+            # Also plot dry well threshold line if available
+            if well_id in max_depths_dict:
+                dry_m = (max_depths_dict[well_id] - well_depth_buffer_mm) / 1000.0
+                ax_gw.axhline(dry_m, color='darkorange', linestyle='-.', linewidth=1.1, zorder=3, label='Dry Well Threshold')
 
-            if i == 0:
-                lines_1, labels_1 = ax1.get_legend_handles_labels()
-                lines_3, labels_3 = ax3.get_legend_handles_labels()
-                ax1.legend(lines_1, labels_1, loc='upper left')
-                ax3.legend(lines_3, labels_3, loc='lower left')
+        if not ax_gw.yaxis_inverted():
+            ax_gw.invert_yaxis()
 
-        plt.tight_layout()
+        ax_gw.set_title('Groundwater Depth & Soil Profile', fontsize=11, fontweight='bold', loc='left')
+        ax_gw.set_ylabel('Depth to Water (m)')
+        ax_gw.set_xlabel('Date')
+        ax_gw.grid(True, linestyle=':', alpha=0.6)
+
+        auto_locator = mdates.AutoDateLocator(minticks=5, maxticks=12)
+        ax_gw.xaxis.set_major_locator(auto_locator)
+        ax_gw.xaxis.set_major_formatter(mdates.AutoDateFormatter(auto_locator))
+        plt.setp(ax_gw.get_xticklabels(), rotation=30, ha='right')
+
+        # Place groundwater legend completely off the plot to the right
+        ax_gw.legend(
+            loc='upper left', bbox_to_anchor=(1.01, 1.0),
+            frameon=True, fontsize=8.5
+        )
+
+        # Reserve right margin for off-plot legends and avoid bbox_inches='tight' canvas bloat
+        fig.subplots_adjust(left=0.07, right=0.78, top=0.93, bottom=0.08, hspace=0.28)
 
         if save_dir is not None:
             save_path = Path(save_dir)
             save_path.mkdir(parents=True, exist_ok=True)
-            fname = f"K_SideBySide_{well_id}_{year}.png"
-            fig.savefig(save_path / fname, format="png", bbox_inches="tight", dpi=300)
+            clean_well_id = str(well_id).strip().replace("/", "_").replace("\\", "_")
+            fname = f"K_SideBySide_{clean_well_id}_{year}.png"
+            fig.savefig(str(save_path / fname), format="png", dpi=150)
             plt.close(fig)
         else:
             plt.show()
@@ -2996,27 +3183,32 @@ def main():
     plot_dir = save_plots_dir / "Method_Comparisons"
     
     plot_ET_methods_side_by_side(
-        compiled_ET_df=final_ET_df, 
-        PET_well_df=PET_df, 
-        pet_station_df=pet_station_df, 
-        gw_df=subdaily_gw_df, 
-        year=2025, 
-        soil_df=df_soil_log,
-        save_dir=plot_dir
-    )
-
+            compiled_ET_df=final_ET_df, 
+            PET_well_df=PET_df, 
+            pet_station_df=pet_station_df, 
+            gw_df=subdaily_gw_df, 
+            year=2025, 
+            soil_df=df_soil_log,
+            save_dir=plot_dir,
+            precip_df=daily_precip_df,
+            precip_threshold_mm=1.0,
+            recovery_days=3,
+            well_depth_buffer_mm=WELL_DEPTH_BUFFER_mm
+        )
         
     plot_K_methods_side_by_side(
-        # JN 11/16/26 No need to read from csv; use final_ET_df
-        #compiled_ET_df=compiled_from_csv,
-        compiled_ET_df=final_ET_df,
-        PET_well_df=PET_df,
-        pet_station_df=pet_station_df,
-        gw_df=subdaily_gw_df,
-        year=2025,
-        soil_df=df_soil_log,
-        save_dir=plot_dir
-    )
+            compiled_ET_df=final_ET_df,
+            PET_well_df=PET_df,
+            pet_station_df=pet_station_df,
+            gw_df=subdaily_gw_df,
+            year=2025,
+            soil_df=df_soil_log,
+            save_dir=plot_dir,
+            precip_df=daily_precip_df,
+            precip_threshold_mm=1.0,
+            recovery_days=3,
+            well_depth_buffer_mm=WELL_DEPTH_BUFFER_mm
+        )
     
     print("COMPLETE!!")
 
