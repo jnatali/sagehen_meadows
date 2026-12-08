@@ -6,8 +6,25 @@ Created on  Sat 7 Feb 11:37 AM
 @author: jnatali, klsmittle
 
 Calculates daily ET (from groundwater, in mm) according to different methods, 
-starting with simplest (White 1932 with constant Sy* with best guess 
-                        from Loheide et al 2005 Fig 10).
+starting with simplest:
+    - White 1932 with constant Sy* (soil texture at center of 
+                                    Loheide et al 2005 Fig 10); 
+    - White 1932 with weighted average Sy* (weighted according to Sy of each
+                                           soil layer x layer thickness);
+    - White 1932 with Duke 1972 approach to Sy* (based on soil text at WTD +
+                                                 estimated capillary fringe
+                                                 via Brooks and Corey 1964);
+    - White 1932 with VG approach to Sy* (TODO: need to document)
+    - Shah et al 2007? approach based on % of PET (via an extinction function
+                centered on rooting depth, not considering daily GW flux).
+
+TODO: JN to Review and document VG ET calc function, results seem
+                                                     plausible for now
+                                                     
+Plots a comparison of ET calcluations (each method) + PET + 
+        subdaily GW log data and soil profile
+
+Saves ET calcs in a csv (note that masked days have no data for ET calcs)
 
 """
 # ---- IMPORTS ---
@@ -826,6 +843,7 @@ def estimate_ET_White_Duke_Sy(
                 
             # Apply Duke's equation
             depth_factor = 1.0 - ((ha_eff / wt_depth_cm) ** lam)
+            # KLS 12/01/26 Fix to correct negative ET calc
             layer_sy = max(0.0, max_sy * depth_factor)
             daily_et = layer_sy * (row["R_mm"] + row["S_mm"])
 
