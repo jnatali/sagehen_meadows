@@ -20,6 +20,10 @@ TODOs documented in github repo issue tracking.
 - Can we safely change check for 'G' to 'GR' to be more specific?
 
 RECENT UPDATES:
+    11/15/2026 JN removed references to _RENAMED.csv since we validate and 
+                  update names before saving to _PROCESSED; no other
+                  scripts use _RENAMED.csv; so simplifying.
+    10/23/2026 JN broaded size range for GR from (5, 20) to (2, 76)
     06/02/2026 JN added a "clean" function to prep data for plotting
                 via the R script
     06/01/2026 JN added comments and documentation;
@@ -51,20 +55,19 @@ import warnings
 
 # Initialize PROJECT_ROOT to allow local project module import
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.append(str(PROJECT_ROOT))
 from scripts.groundwater.well_utils import process_well_ids
 
 # ---- INITIALIZE FILE VARIABLES ---
 
 # Define Source File
-OUTPUT_DIR = os.path.join( '..','..', 'data', 'field_observations', 'soil')
-OUTPUT_FILE_PATTERN_RENAMED = os.path.join('RAW', 'soil_survey_RENAMED.csv')
-OUTPUT_FILE_PATTERN_CLEANED = "soil_survey_PROCESSED.csv"
+OUTPUT_DIR = PROJECT_ROOT /  'data/field_observations/soil'
+#OUTPUT_FILE_PATTERN_RENAMED = OUTPUT_DIR / 'soil_survey_RENAMED.csv'
+OUTPUT_FILE_PATTERN_CLEANED = OUTPUT_DIR / 'soil_survey_PROCESSED.csv'
 
 # Define Source File
-SOURCE_DIR = os.path.join( '..','..', 'data', 'field_observations', 
-                          'soil', 'RAW')
-SOURCE_FILE_PATTERN = "soil_survey_RAW.csv"
+SOURCE_DIR = PROJECT_ROOT / 'data/field_observations/soil/RAW'
+SOURCE_FILE_PATTERN = SOURCE_DIR / 'soil_survey_RAW.csv'
 
 word_to_code_mapping = {
     'coarse sand': 'COS',
@@ -97,13 +100,14 @@ word_to_code_mapping = {
     'mgr': 'GR',
     'xgr': 'GR',
     'xst': 'GR',
+    'cgr': 'GR'
 }
 
 gravel_size_map = {
     #left end exclusive
     # General, Very, and Extremely Gravelly (>2 - 76 mm)
-    'GR': (5, 20), 'VGR': (5, 20), 'XGR': (5, 20),
-    'GRV': (5, 20), 'GRX': (5, 20),
+    'GR': (2, 76), 'VGR': (2, 76), 'XGR': (2, 76),
+    'GRV': (2, 76), 'GRX': (2, 76),
     
     # Fine Gravelly (>2 - 5 mm)
     'FGR': (2, 5), 'GRF': (2, 5),
@@ -193,6 +197,7 @@ def parse_gravel_amount(x):
     except ValueError:
         return x  # leave unexpected values unchanged
 
+#Fill in 
 def extract_gravel_info(subclass_str):
     """
     Checks for 'GR' and extracts info about gravel size categories
@@ -292,7 +297,13 @@ def clean_for_plotting(df_valid):
     df = df_valid.copy()
     
     df["gravel_amount_percent"] = df["gravel amount"].apply(parse_gravel_amount)
-    
+
+    #create a mask that check is soil_texture column contains gravel
+    has_gravel_mask = df['soil texture code'].str.contains('GR', case=False, na=False)
+
+    #input 1 for gravel percentage if soil texture contains gravel
+    df.loc[has_gravel_mask, "gravel_amount_percent"] = 1
+
     df = df.rename(columns={
         "start depth (cm)": "start_depth_cm",
         "stop depth (cm)": "stop_depth_cm",
@@ -311,67 +322,74 @@ def clean_for_plotting(df_valid):
     df = df[[col for col in desired_cols if col in df.columns]]
     
     df = merge_identical_rows(df)
+    df = df.sort_values(
+        by=["well_id", "start_depth_cm"],
+        ascending=[True, True]
+        ).reset_index(drop=True)
+
     
     return df
     
-# ---- MAIN PROCEDURES---
+# ---- MAIN ---
 
-# Load files
-file_path = os.path.join(SOURCE_DIR, SOURCE_FILE_PATTERN)
-print(f"Loading data from: {file_path}")
-df_raw = pd.read_csv(file_path)
-
-output_path_validated = os.path.join(OUTPUT_DIR, OUTPUT_FILE_PATTERN_RENAMED)
-output_path_cleaned = os.path.join(OUTPUT_DIR, OUTPUT_FILE_PATTERN_CLEANED)
-
-if not os.path.exists(OUTPUT_DIR):
-    os.makedirs(OUTPUT_DIR)
-    print(f"Created directory: {OUTPUT_DIR}")
-
-# Validate and correct well_ids (well names), also drops invalid well_ids
-df = process_well_ids(df_raw, datetime_col="date")
-print('\nProcessed well_ids\n')
-
-# Make sure the start and stop depths are all converted to cm
-df = populate_depths_cm(df)
-
-# Split the 'soil texture' column at the first comma and expand into two columns
-df[['texture', 'sub-class']] = df['soil texture'].str.split(
-                                                        ',', n=1, expand=True)
-#strip any leftover whitespace 
-df['texture'] = df['texture'].str.strip().str.lower()
-df['sub-class'] = df['sub-class'].str.strip()
-
-# takes the full words in 'soil texture', creates new column with short codes
-df['soil texture code'] = df['texture'].map(word_to_code_mapping)
-
-# Use warning to print out unmatched soil textures
-unmatched = (
-    df.loc[
-        df['texture'].notna() &
-        df['soil texture code'].isna(),
-        'texture'
-    ]
-    .unique()
-)
-
-if len(unmatched) > 0:
-    warnings.warn(
-        f"\nUnmatched soil texture values: {sorted(unmatched)}\n",
-        UserWarning,
-        stacklevel=2,
+def main():
+    
+    # Load files
+    file_path = SOURCE_FILE_PATTERN
+    print(f"Loading data from: {file_path}")
+    df_raw = pd.read_csv(file_path)
+    
+    #output_path_validated = OUTPUT_FILE_PATTERN_RENAMED
+    output_path_cleaned = OUTPUT_FILE_PATTERN_CLEANED
+    
+    # Validate and correct well_ids (well names), also drops invalid well_ids
+    df = process_well_ids(df_raw, datetime_col="date")
+    print('\nProcessed well_ids\n')
+    
+    # Make sure the start and stop depths are all converted to cm
+    df = populate_depths_cm(df)
+    
+    # Split the 'soil texture' column at the first comma and expand into two columns
+    df[['texture', 'sub-class']] = df['soil texture'].str.split(
+                                                            ',', n=1, expand=True)
+    #strip any leftover whitespace 
+    df['texture'] = df['texture'].str.strip().str.lower()
+    df['sub-class'] = df['sub-class'].str.strip()
+    
+    # takes the full words in 'soil texture', creates new column with short codes
+    df['soil texture code'] = df['texture'].map(word_to_code_mapping)
+    
+    # Use warning to print out unmatched soil textures
+    unmatched = (
+        df.loc[
+            df['texture'].notna() &
+            df['soil texture code'].isna(),
+            'texture'
+        ]
+        .unique()
     )
+    
+    if len(unmatched) > 0:
+        warnings.warn(
+            f"\nUnmatched soil texture values: {sorted(unmatched)}\n",
+            UserWarning,
+            stacklevel=2,
+        )
+    
+    #Apply the function to create the two new columns
+    df[['gravel size', 'gravel amount']] = df['sub-class'].apply(extract_gravel_info)
+    
+    #df.to_csv(output_path_validated, index=False)
+    #print(f"\nSaved renamed RAW data to: {output_path_validated}\n")
+    
+    # Clean and save data
+    df_clean = clean_for_plotting(df)
+    df_clean.to_csv(output_path_cleaned, index=False)
+    print(f"\nSaved cleaned data for plotting: {output_path_cleaned}\n")
 
-#Apply the function to create the two new columns
-df[['gravel size', 'gravel amount']] = df['sub-class'].apply(extract_gravel_info)
-
-df.to_csv(output_path_validated, index=False)
-print(f"\nSaved renamed RAW data to: {output_path_validated}\n")
-
-# Clean and save data
-df_clean = clean_for_plotting(df)
-df_clean.to_csv(output_path_cleaned, index=False)
-print(f"\nSaved cleaned data for plotting: {output_path_cleaned}\n")
 
 
+# --- END FUNCTIONS
 
+if __name__ == "__main__":
+    main()
