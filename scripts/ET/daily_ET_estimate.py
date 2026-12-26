@@ -48,13 +48,33 @@ import scripts.groundwater.well_utils as well_utils
 
 # ---- INITIALIZE GLOBAL VARIABLES ---
 
+## Specific Yield values for specific cases
 SY_STAR = 0.04 # center of sand, silt and clay in Loheide et al 2005 Fig 10
-SMOOTH = False
+# Sy for gravel based on average for "Medium Gravel" 
+#   citation: Johnson (1967) p. D1 Average Sy = 0.23
+#   citation: Johnson (1967) Table 28: 
+        # D50 Sy  = 0.13 med gravel
+        #         = 0.12 coarse gravel
+        #         = 0.17 fine gravel
+        #         = 0.22 gravelly sand
+        #         = 0.28 coarse sand
+SY_GRAVEL = 0.13
+SY_HOF = 0.4 # Sy, peaty soils, high organic matter, fibrous, undecomposed
+# SY_HOF source: Boelter 1969, Grover and Baldock 2013, Menberu et al 2021
+SY_HO = 0.12 # Sy, peaty soils, high organic matter, decomposed
+# SY_HO source: Boelter 1969, Boelter 1974, Kechavarzi et al 2007
+# NOTE REDUNDANCY: Also recorded in sy_lookup.csv with citations
+
+## ET Calc Settings
+SMOOTH = False # Smooth recharge?
 SMOOTH_DAYS = 2 # only if SMOOTH = True
-WELL_DEPTH_BUFFER_mm = 10
-NEG_ET_FILTER = False
-PET_COL = "PET_PM_mm_day" #Use Penman-Monteith
-# PET_COL = "PET_PT_mm_day" #Use Priestley-Taylor
+WELL_DEPTH_BUFFER_mm = 10 # for sensing bottom of well, filter out bad data
+NEG_ET_FILTER = False # for removing negative ET results prior to plot
+
+## PET (or reference ET) Calc Settings
+
+PET_COL = "PET_PM_mm_day" # Use Penman-Monteith for ref ET
+#PET_COL = "PET_PT_mm_day" # Use Priestley-Taylor for ref ET, similar to PM
 
 # If True, Duke and VG set ET equal to PET when gw_00 <= 0.; otherwise ET
 USE_PET_IF_STAND_WATER = False
@@ -77,9 +97,7 @@ sy_save_filepath = et_data_dir / 'sy_by_well.csv'
 # TODO: Source of Shah_extinction_depth.csv is ??
 extinction_data_filepath = et_data_dir / 'Shah_extinction_depth.csv'
 
-# Source of duke_lookup.csv is Rawls and Brakensiek 1989
-# TODO: What is source of Rawls and Brakensiek's estimates? Copy in Zotero
-# Potential constradiction: Duke 1972 says lambda typically 0.5 for clay, 4.0 for uniform clean sand
+# Source of duke_lookup.csv is Rawls et al 1982
 duke_lookup_filepath = et_data_dir / 'duke_lookup.csv'
 
 # TODO: Source of van_genucthen_lookup.csv is ??
@@ -91,7 +109,6 @@ pet_station_data_filepath = et_data_dir / 'pet_station.csv'
 lai_data_dir = PROJECT_ROOT / 'data/field_observations/vegetation/LAI/'
 lai_data_filepath = lai_data_dir / 'LAI_2025_Corrected.csv'
 
-# JN 11/15/26 Plotting directory should match method_id
 save_plots_dir = PROJECT_ROOT / 'results/plots/ET/'
 
 # JN 11/15/26 Not used, should match method_id
@@ -245,6 +262,15 @@ def get_daily_gw_levels(gw_df) -> pd.DataFrame:
     
     df["date"] = df["datetime"].dt.floor("D")
     df["time"] = df["datetime"].dt.strftime("%H:%M")
+    
+    # get daily extrema
+    daily_extrema = (
+        df.groupby(["well_id", "date"], as_index=False)
+        .agg(
+            gw_min=("ground_to_water_mm", "min"), #shallowest
+            gw_max=("ground_to_water_mm", "max"), #deepest
+        )
+    )
 
     # get groundwater levels for the following times
     times=("00:00", "04:00")
@@ -260,13 +286,28 @@ def get_daily_gw_levels(gw_df) -> pd.DataFrame:
         .reset_index()
         )
     
-    # get the next day's gw level at 00:00
-    daily["gw_24"] = (
-        daily
-        .sort_values("date")
-        .groupby("well_id")["gw_00"]
-        .shift(-1)
-        )
+    # Attach extrema from the complete subdaily dataset.
+    daily = daily.merge(
+        daily_extrema,
+        on=["well_id", "date"],
+        how="left",
+        validate="one_to_one",
+    )
+    
+    # Associate each midnight reading with the preceding calendar day.
+    next_midnight = (
+        daily[["well_id", "date", "gw_00"]]
+        .rename(columns={"gw_00": "gw_24"})
+        .copy()
+    )
+    next_midnight["date"] = next_midnight["date"] - pd.DateOffset(days=1)
+
+    daily = daily.merge(
+        next_midnight,
+        on=["well_id", "date"],
+        how="left",
+        validate="one_to_one",
+    )
     
     # enforce data completeness; drop  dates without needed gw levels
     daily = daily.dropna(subset=["gw_04", "gw_24"])
@@ -489,14 +530,14 @@ def calculate_storage_recharge(df: pd.DataFrame) -> pd.DataFrame:
     # Calculate s, daily storage change (mm)
     df["S_mm"] = df["gw_24"] - df["gw_00"] 
     
+    # JN 12/17/2026: If min_periods>1, NAN values for R or S and VG calcs fail
+    def _smooth(s):
+        return s.rolling(window=SMOOTH_DAYS, min_periods=1).mean()
+    
     # if SMOOTH, smooth the resulting daily components 
     if SMOOTH:
-        df['R_mm'] = df.groupby('well_id')['R_mm'].transform(
-            lambda x: x.rolling(window=SMOOTH_DAYS, min_periods=1, center=False).mean()
-        )
-        df['S_mm'] = df.groupby('well_id')['S_mm'].transform(
-            lambda x: x.rolling(window=SMOOTH_DAYS, min_periods=1, center=False).mean()
-        )
+        df['R_mm'] = df.groupby('well_id')['R_mm'].transform(_smooth)
+        df['S_mm'] = df.groupby('well_id')['S_mm'].transform(_smooth)
 
     return df
 
@@ -720,7 +761,7 @@ def get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observatio
     # Any coarse layer completely above the water table will break the hydraulic connection.
     gravel_above = well_horizons[
         (well_horizons['stop_depth_cm'] < wt_depth_cm) & 
-        (well_horizons['soil_texture_code'].isin(['GR', 'HO']))
+        (well_horizons['soil_texture_code'].isin(['GR', 'HO', 'HOF']))
     ]
     
     # Set the top boundary for integration. If a capillary break exists, we only integrate from the bottom of that break.
@@ -749,7 +790,7 @@ def get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observatio
                 total_effective_sy += 0.20
             continue
         
-        if texture_code in ['HO']:
+        if texture_code in ['HO', 'HOF']:
             if z >= wt_depth_cm:
                 total_effective_sy += 0.15
             continue
@@ -954,8 +995,10 @@ def estimate_ET_White_Duke_Sy(
     is currently fluctuating.
     
     Includes a capillary truncation check for overlying gravel layers ('GR').
-    If the water table is inside the effective capillary fringe, 
-    the White method is bypassed and ET is set to equal atmospheric PET.
+    
+    Option if use_pet is true: If the water table is inside the 
+    effective capillary fringe, the White method is bypassed and ET 
+    is set to equal atmospheric PET.
     
     if any required data is missing
     (e.g. soil horizons, water table, PET, or recharge parameters)
@@ -980,11 +1023,13 @@ def estimate_ET_White_Duke_Sy(
     # than a separate call each time? Or is it specific to Duke calcs? and 
     # if so, why?
     df = calculate_short_deployment_white_vars(df)
+    
     if use_pet:
-        df = get_PET(df, pet_df, station_PET_df, year)
+        df = add_PET_to_gw(df, pet_df, station_PET_df, year)
 
     # Create dictionary lookup for Rawls parameters
-    rawls_lookup = rawls_df.set_index('soil_texture_code').to_dict(orient='index')
+    rawls_lookup =(rawls_df.set_index('soil_texture_code')
+                           .to_dict(orient='index'))
     
     # Store calculated values
     calculated_sy_list = []
@@ -997,7 +1042,8 @@ def estimate_ET_White_Duke_Sy(
         
         # Ensure groundwater depth exists before calculating
         if 'gw_00' not in row or pd.isna(row['gw_00']):
-            raise ValueError(f"DATA ERROR: Missing groundwater depth (gw_00) for well '{current_well}' on {current_date}.")
+            raise ValueError(f"DATA ERROR: Missing groundwater depth (gw_00) "
+                             f"for well '{current_well}' on {current_date}.")
             
         # Groundwater depth at midnight is stored in mm in 'gw_00'. 
         # Convert to cm to match soil depths.
@@ -1022,7 +1068,7 @@ def estimate_ET_White_Duke_Sy(
             continue
             
         # ---------------------------------------------------------
-        # Otherwise wt_depth_cm is safely strictly positive?
+        # Otherwise wt_depth_cm is positive
         wt_depth_cm = raw_wt_cm
 
         # Filter the soil survey to find horizons belonging to ONLY this well
@@ -1061,31 +1107,48 @@ def estimate_ET_White_Duke_Sy(
 
         # Capillary Truncation Check: Find any gravel sitting ABOVE the active water table.
         # Gravel has pores too large to support a capillary fringe, acting as a hydraulic barrier.
-        # TODO: This is cool, but we may have gravel documented where there's a single large rock,
-        #       not in a horizontal band. Does that have the same effect when surrounded by soil?
-        # TODO: Consider how/when we document and assign GR if we use this approach.
+        # TODO: Check sy assignment for GR, HO. We do not have Corey-Brooks (1964) param definitions,
+        #       so we're assigning Sy = 0.23 for now. What should it be?
+        #       Note that in soil profile logs, GR assignment seems reasonable, checked twice.
         gravel_above = well_horizons[
             (well_horizons['stop_depth_cm'] < wt_depth_cm) & 
             (well_horizons['soil_texture_code'].isin(['GR']))
         ]
 
         # Get Parameters to Set Effective Air-Entry Pressure (ha)
-        # TODO: Evidence that HO cannot hold a capillary fringe?
-        if texture_code in ['GR', 'HO']:
+        # TODO: P1! Evidence that HO cannot hold a capillary fringe? But otherwise
+        #       don't have Rawls params for HO. Need a solution!
+
+        if texture_code in ['GR', 'HO', 'HOF']:
             # The water table is currently inside a gravel layer. 
             # Gravel cannot hold a capillary fringe above the water table.
+            # TODO: P1, Include HO and HOF in "active gravel" mode??
             is_gravel_active = True
             ha_eff = 0.0
             # TODO: for GR and HO use consistent Sy for all ET calc methods
-            #       as defined in a shared sy_lookup table (sy_data_filepath);
-            #       consider a generic method for getting the Sy from it?
-            layer_sy = 0.23 # Fixed generic specific yield for medium gravel
+            #       as defined in a shared sy_lookup table (sy_data_filepath)
+            #       with a generic method for retrieving,
+            #       or set at top of file, SY_GRAVEL, SY_HO
+            if texture_code == 'GR': 
+                layer_sy = SY_GRAVEL # Defined at top of file
+            elif texture_code == 'HOF': 
+                layer_sy = SY_HOF
+            elif texture_code == 'HO': 
+                layer_sy = SY_HO
         else:
             is_gravel_active = False
-            
+
             if texture_code not in rawls_lookup:
-                raise ValueError(f"DATA ERROR: Soil code '{texture_code}' for well '{current_well}' not in Rawls lookup.")
+                raise ValueError(f"DATA ERROR: Soil texture '{texture_code}' "
+                                 f"for well '{current_well}' "
+                                 f"not in Duke lookup.")
             
+            # TODO: we are using geometric mean from Rawls and Brakensiek (1989)
+            #       Table III, but should we also test the arithmetic mean? 
+            #       JN added arithmetic means to Duke_lookup.csv, 
+            #       See ha_cm_arithmetic, lambda_arithmetic. Code this option,
+            #       Does it give more reasonable Sy and ET estimates? 
+            #       Should we do a sensitivity analysis?
             # Get params per soil texture
             params = rawls_lookup[texture_code]
             
@@ -1094,10 +1157,16 @@ def estimate_ET_White_Duke_Sy(
                 # phi (Porosity): The total volume fraction of soil pores.
                 phi = params['phi']
                 
-                # Sr (Residual Saturation): fraction of the bulk volume 
+                # Sr (residual saturation): fraction of the soil’s void space 
+                #                           occupied by immobile wetting phase
+                #                           (water has drained relative
+                #                            a water table, in equilibrium)
+                sr = params['Sr']
+                
+                # WARNING Note: Sr is not SR.
+                # SR (specific retention):  fraction of soil's bulk volume 
                 #                           occupied by immobile wetting phase,
                 #                           held by capillary/matric tension.
-                sr = params['Sr']
                 
                 # ha_cm (Air-entry or bubble pressure): approx. the capillary
                 #       head pressure when air phase first becomes continuous.
@@ -1106,14 +1175,18 @@ def estimate_ET_White_Duke_Sy(
                 # lam (Lambda): Pore-size distribution index; controls
                 #               how fast water drains as tension increases.
                 lam = params['lambda']
+                
             except KeyError as missing_key:
-                raise ValueError(f"DATA ERROR: Parameter {missing_key} missing for soil texture '{texture_code}'.")
+                raise ValueError(f"DATA ERROR: Duke parameter {missing_key} "
+                                 f"missing for soil texture '{texture_code}'.")
                 
             # max_sy: The absolute maximum water the soil can release 
             #         if drained completely by gravity.
+            # TODO: max_sy = phi - SR in Duke (1972), not Sr!?
+            #       How calculate SR?
             max_sy = phi - sr
 
-            # Calculate Effective Air-Entry Pressure (ha_eff)
+            # Calculate Effective Air-Entry Pressure Head (ha_eff)
             # If gravel sits above the water table, the capillary fringe stops at the gravel boundary.
             # We shrink the air-entry pressure to match the available vertical space.
             if not gravel_above.empty:
@@ -1121,6 +1194,7 @@ def estimate_ET_White_Duke_Sy(
                 dist_to_gravel = wt_depth_cm - gravel_bottom_cm
                 ha_eff = min(ha_cm, max(0.0, dist_to_gravel))
             else:
+                # Assume air entry pressure head = capillary fringe thickness above the WT
                 ha_eff = ha_cm
 
         # Calculate Specific Yield and ET
@@ -1136,8 +1210,7 @@ def estimate_ET_White_Duke_Sy(
         #     #       Otherwise,if wt_depth_cm <= ha_eff,
         #     #       Would Sy be 0 or Sy_a?
         #     #       Should be based on soil texture in delta_z,
-        #     #       the profile within change in WT depth for that day,
-        #     #       or delta_z + h_eff, the full region of drainage.
+        #     #       the profile within change in WT depth + h_eff for day?
         #     layer_sy = 0.0
             
         #     pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
@@ -1154,13 +1227,14 @@ def estimate_ET_White_Duke_Sy(
         #         )
                 
         else:
-            # REGIME 2: Normal soil unsaturated drainage
+            # REGIME 2: Mineral soil with unsaturated zone drainage
             if 'R_mm' not in row or pd.isna(row['R_mm']) or 'S_mm' not in row or pd.isna(row['S_mm']):
                 raise ValueError(
                     f"DATA ERROR: Missing recharge (R_mm) or storage (S_mm) for well '{current_well}' on {current_date}."
                 )
                 
-            # Apply Duke's equation
+            # Apply Duke (1972) Equation 8:
+            # Sy[1-(Pb/gamma*H)^lambda] where Pb/gamma = bubbling pressure head
             depth_factor = 1.0 - ((ha_eff / wt_depth_cm) ** lam)
             # KLS 12/01/26 Fix to correct negative ET calc
             layer_sy = max(0.0, max_sy * depth_factor)
@@ -1188,7 +1262,7 @@ def estimate_ET_White_Duke_Sy(
     # Attach the arrays of calculated values as new columns 
     df['Sy_star'] = calculated_sy_list 
     df['ET_gw_mm'] = calculated_et_list
-    df["ET_gw_mm"] = df["ET_gw_mm"]
+    #df["ET_gw_mm"] = df["ET_gw_mm"]
     df['method_id'] = METHOD_ID
     
     
@@ -1247,7 +1321,7 @@ def estimate_ET_White_VG(
     df = calculate_storage_recharge(df) #smooth now happens here if SMOOTH=T
     
     if use_pet:
-        df = get_PET(df, pet_df, station_PET_df, year)
+        df = add_PET_to_gw(df, pet_df, station_PET_df, year)
 
     vg_lookup = vg_df.set_index('soil_texture_code').to_dict(orient='index')
     
@@ -2965,21 +3039,21 @@ def plot_ET_methods_side_by_side(
                             x_pos = 0.01  
                         
                         ax_gw.axhline(
-                            depth_m, color='red', linestyle='--', linewidth=0.8, zorder=3,
+                            depth_m, color='darkred', linestyle='--', linewidth=0.7, zorder=3,
                             label='Soil Horizon Boundary' if not horizon_labeled else ""
                         )
                         horizon_labeled = True
                         
                         ax_gw.text(x_pos, depth_m, texture, 
                                    transform=ax_gw.get_yaxis_transform(), 
-                                   color='red', fontsize=8, fontweight='bold', 
+                                   color='darkred', fontsize=8, fontweight='bold', 
                                    va='bottom', ha='left', zorder=4)
                         last_depth = depth_m  
 
             # Also plot max well depth / dry threshold line if available
             if well_id in max_depths_dict:
                 dry_m = (max_depths_dict[well_id] - well_depth_buffer_mm) / 1000.0
-                ax_gw.axhline(dry_m, color='darkorange', linestyle='-.', linewidth=1.1, zorder=3, label='Dry Well Threshold')
+                ax_gw.axhline(dry_m, color='orange', linestyle='-.', linewidth=1.2, zorder=3, label='Dry Well Threshold')
 
         if not ax_gw.yaxis_inverted():
             ax_gw.invert_yaxis()
@@ -3278,7 +3352,6 @@ def main():
     df_soil_log = pd.read_csv(soil_data_filepath)    
     
     # -- 2. PRE-PROCESSING --
-    calculated_sy_df = average_sy(df_soil_sy, df_soil_log)
     daily_gw_df = get_daily_gw_levels(subdaily_gw_df)
     print("Groundwater daily levels pre-processed.")
 
@@ -3296,6 +3369,7 @@ def main():
     # TODO: Why return ET for 25 well_ids vs et_wavg has 24 vs Duke only 17?
     
     print("Calculating ET via White (Weighted Avg Sy)...")
+    calculated_sy_df = average_sy(df_soil_sy, df_soil_log)
     et_wavg = estimate_ET_White_wavg_Sy(daily_gw_df, calculated_sy_df)
     
     print("Calculating ET via White (Duke Sy)...")
@@ -3335,7 +3409,7 @@ def main():
     
     print(f"Final Data Date Range: {final_ET_df['date'].min()} to {final_ET_df['date'].max()}")
 
-    # -- 6. SAVE COMPILED ET CALCS TO CSV --
+    # -- SAVE COMPILED ET CALCS TO CSV --
     target_columns = ['well_id', 'date', 'doy', 'year', 'method_id', 
                       'ET_gw_mm', 'R_mm', 'S_mm', 'Sy_star',
                       "PET_well_mm_day", "PET_station_mm_day", "PET_method"]
@@ -3345,7 +3419,7 @@ def main():
     final_ET_df[existing_cols].to_csv(csv_out_path, index=False)
     print(f"Saved compiled ET results to: {csv_out_path}")
 
-    # -- 7. PLOT SIDE-BY-SIDE METHOD COMPARISON --
+    # -- PLOT SIDE-BY-SIDE METHOD COMPARISON --
     print("Generating ET side-by-side proportional bar plots...")
     plot_dir = save_plots_dir / "Method_Comparisons"
     
@@ -3373,7 +3447,41 @@ def main():
             well_depth_buffer_mm=WELL_DEPTH_BUFFER_mm
         )
     
-    print("COMPLETE!!")
+    # -- REPORT ET and Sy Stats for each method --
+    print("\nET and Sy statistics by method")
+    if final_ET_df.empty:
+        print("No results available after filtering.")
+    else:
+        stats_df = final_ET_df.copy()
+    
+        # Handle methods without Sy estimates, or non-numeric values.
+        for col in ["ET_gw_mm", "Sy_star"]:
+            if col not in stats_df.columns:
+                stats_df[col] = float("nan")
+    
+            stats_df[col] = pd.to_numeric(stats_df[col], errors="coerce")
+    
+            # Exclude infinite values from descriptive statistics.
+            stats_df[col] = stats_df[col].replace(
+                [float("inf"), float("-inf")], float("nan")
+            )
+    
+        for method, group in stats_df.groupby("method_id", dropna=False):
+            print(f"\n--- {method} ---")
+            print(
+                f"Rows: {len(group):,} | "
+                f"Wells: {group['well_id'].nunique():,} | "
+                f"Dates: {group['date'].nunique():,}"
+            )
+            print(
+                f"Missing/invalid ET: {group['ET_gw_mm'].isna().sum():,} | "
+                f"Missing/invalid Sy: {group['Sy_star'].isna().sum():,}"
+            )
+    
+            stats = group[["ET_gw_mm", "Sy_star"]].describe().T
+            print(stats.to_string(float_format=lambda x: f"{x:.3f}"))
+    
+    print("\nCOMPLETE!!")
 
 if __name__ == "__main__":
     main()

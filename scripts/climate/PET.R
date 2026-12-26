@@ -46,7 +46,8 @@ elev_m <- 1931.5176
 albedo_constant <- 0.23 #for short grass, default PM = 0.08 for open water
 alphaPT_constant <- 1.26
 
-# For PM only
+# For PM only; IMPT z0 is aerodynamic roughness length, not veg height! 
+# DO not use for now, commented out in param list for PM, using default
 z0_meadow <- 0.6 #average roughness height of evaporative surface
 z0_sedge <- 0.5 #roughness height in meters of evaporative surface
 z0_willow <- 2 #roughness height in meters of evaporative surface
@@ -363,7 +364,8 @@ for (w in wells) {
     wind = "yes",
     alpha = albedo_constant,
     crop="tall", #for ASCE-EWRI (Allen et al 2005) formula, tall crop = alfalfa
-    z0 = z0_meadow,
+    # test JN 12/17/2026
+    # z0 = z0_meadow,
     message = "yes"
   )
   

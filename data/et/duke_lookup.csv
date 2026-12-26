@@ -1,12 +1,12 @@
-﻿soil_texture_code,soil_texture_name,phi,Sr,ha_cm,lambda
-S,Sand,0.437,0.02,7.26,0.592
-LS,Loamy Sand,0.437,0.035,8.69,0.474
-SL,Sandy Loam,0.453,0.041,14.66,0.322
-L,Loam,0.463,0.027,11.15,0.22
-SIL,Silt Loam,0.501,0.015,20.76,0.211
-SCL,Sandy Clay Loam,0.398,0.068,28.08,0.25
-CL,Clay Loam,0.464,0.075,25.89,0.194
-SICL,Silty Clay Loam,0.471,0.04,32.56,0.151
-SC,Sandy Clay,0.43,0.109,29.17,0.168
-SIC,Silty Clay,0.479,0.056,34.19,0.127
-C,Clay,0.475,0.09,37.3,0.131
+﻿soil_texture_code,soil_texture_name,phi,Sr,ha_cm,lambda,ha_cm_arithmetic,lambda_arithmetic,ks_cm_h
+S,Sand,0.437,0.02,7.26,0.592,15.98,0.694,21
+LS,Loamy Sand,0.437,0.035,8.69,0.474,20.58,0.553,6.11
+SL,Sandy Loam,0.453,0.041,14.66,0.322,30.2,0.378,2.59
+L,Loam,0.463,0.027,11.15,0.22,40.12,0.252,0.68
+SIL,Silt Loam,0.501,0.015,20.76,0.211,50.87,0.234,1.32
+SCL,Sandy Clay Loam,0.398,0.068,28.08,0.25,59.41,0.319,0.43
+CL,Clay Loam,0.464,0.075,25.89,0.194,56.43,0.242,0.23
+SICL,Silty Clay Loam,0.471,0.04,32.56,0.151,70.33,0.177,0.15
+SC,Sandy Clay,0.43,0.109,29.17,0.168,79.48,0.223,0.12
+SIC,Silty Clay,0.479,0.056,34.19,0.127,76.54,0.15,0.09
+C,Clay,0.475,0.09,37.3,0.131,85.6,0.165,0.06

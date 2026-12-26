@@ -94,6 +94,7 @@ word_to_code_mapping = {
     'clay silt': 'SIC',
     'clay': 'C',
     'ho': 'HO',
+    'hof': 'HOF',
     'gr': 'GR',
     'fgr': 'GR',
     'vcb': 'GR',
