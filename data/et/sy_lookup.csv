@@ -3,15 +3,15 @@ C,0,,Loheide et al 2005 Fig 10
 SC,0.05,,Loheide et al 2005 Fig 10
 SIC,0,,Loheide et al 2005 Fig 10
 CL,0.03,,Loheide et al 2005 Fig 10
-HO,0.28,need source,
-O,0.28,need source,
+HOF,0.4,fibrous,"Boelter 1969, Grover and Baldock 2013, Menberu et al 2021"
+HO,0.12,decomposed,"Boelter 1969, Boelter 1974, Kechavarzi et al 2007"
 SCL,0.1,,Loheide et al 2005 Fig 10
 L,0.08,,Loheide et al 2005 Fig 10
-GR,0.28,"assumes GR is >90% when GR listed as texture, as opposed to an additional designation to a dominant texture",
+GR,0.13,"assumes GR is >90% when GR listed as texture, as opposed to an additional designation to a dominant texture","Johnson (1967) Table 28, D50 not mean"
 SL,0.18,,Loheide et al 2005 Fig 10
-XST,0.28,,
-FGR,0.3,,
-CGR,0.28,,
+XST,0.12,,"Johnson (1967) Table 28, D50 not mean"
+FGR,0.17,,"Johnson (1967) Table 28, D50 not mean"
+CGR,0.12,,"Johnson (1967) Table 28, D50 not mean"
 S,0.3,,Loheide et al 2005 Fig 10
-VCB,0.28,,
-MGR,0.28,,
+VCB,0.12,,"Johnson (1967) Table 28, D50 not mean"
+MGR,0.13,,"Johnson (1967) Table 28, D50 not mean"

@@ -29,17 +29,19 @@ Saves ET calcs in a csv (note that masked days have no data for ET calcs)
 """
 # ---- IMPORTS ---
 
-# import basic libraries
+# import all required libraries
 import pandas as pd
-import os
-import datetime
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import sys
 from pathlib import Path
 import numpy as np
 import seaborn as sns
-from matplotlib.gridspec import GridSpec
+
+# TODO: no longer used libraries, any reason to keep?
+#import os
+#import datetime
+#from matplotlib.gridspec import GridSpec
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(PROJECT_ROOT))
@@ -48,11 +50,40 @@ import scripts.groundwater.well_utils as well_utils
 
 # ---- INITIALIZE GLOBAL VARIABLES ---
 
+## Specific Yield values
 SY_STAR = 0.04 # center of sand, silt and clay in Loheide et al 2005 Fig 10
-SMOOTH = False
+
+# Sy for gravel based on average for "Medium Gravel" 
+#   citation: Johnson (1967) p. D1 Average Sy = 0.23
+#   citation: Johnson (1967) Table 28: 
+        # D50 Sy  = 0.13 med gravel
+        #         = 0.12 coarse gravel
+        #         = 0.17 fine gravel
+        #         = 0.22 gravelly sand
+        #         = 0.28 coarse sand
+SY_GRAVEL = 0.13
+SY_HOF = 0.4 # Sy, peaty soils, high organic matter, fibrous, undecomposed
+# SY_HOF source: Boelter 1969, Grover and Baldock 2013, Menberu et al 2021
+SY_HO = 0.12 # Sy, peaty soils, high organic matter, decomposed
+# SY_HO source: Boelter 1969, Boelter 1974, Kechavarzi et al 2007
+# TODO: Address REDUNDANCY, also recorded in sy_lookup.csv with citations
+
+## ET Calc Settings
+SMOOTH = False # Smooth recharge?
 SMOOTH_DAYS = 2 # only if SMOOTH = True
-WELL_DEPTH_BUFFER_mm = 10
-NEG_ET_FILTER = False
+WELL_DEPTH_BUFFER_mm = 10 # for sensing bottom of well, filter out bad data
+NEG_ET_FILTER = False # for removing negative ET results prior to plot
+
+## PET (or reference ET) Calc Settings
+
+PET_COL = "PET_PM_mm_day" # Use Penman-Monteith for ref ET
+#PET_COL = "PET_PT_mm_day" # Use Priestley-Taylor for ref ET, similar to PM
+
+
+# If True, Duke and VG set ET equal to PET when gw_00 <= 0.; otherwise ET
+# TODO: Code only works if False.
+#       If important, need to review and refactor code to handle PET assignmt.
+USE_PET_IF_STAND_WATER = False
     
 ## Directory and Filenames based on structure in github
 groundwater_data_dir = PROJECT_ROOT / 'data/field_observations/groundwater/'
@@ -72,21 +103,21 @@ sy_save_filepath = et_data_dir / 'sy_by_well.csv'
 # TODO: Source of Shah_extinction_depth.csv is ??
 extinction_data_filepath = et_data_dir / 'Shah_extinction_depth.csv'
 
-# Source of duke_lookup.csv is Rawls and Brakensiek 1989
-# TODO: What is source of Rawls and Brakensiek's estimates? Copy in Zotero
-# Potential constradiction: Duke 1972 says lambda typically 0.5 for clay, 4.0 for uniform clean sand
+# Source of duke_lookup.csv is Rawls et al 1982
 duke_lookup_filepath = et_data_dir / 'duke_lookup.csv'
 
-# TODO: Source of van_genucthen_lookup.csv is ??
+# Source of van_genucthen_lookup.csv is Schaap (2002) 
+#       table of Rosetta Class average hydraulic parameters at
+#       https://cales.arizona.edu/research/rosetta/rosetta.html#lookup_table
+# And described in Schaap et al 2001.
 vangen_lookup_filepath = et_data_dir / 'ROSETTA_Van_Genuchten_Lookup.csv'
 
-pet_well_data_filepath = et_data_dir / 'pet_by_well_results.csv'
-pet_station_data_filepath = et_data_dir / 'pet_station_results.csv'
+pet_well_data_filepath = et_data_dir / 'pet_wells_2025.csv'
+pet_station_data_filepath = et_data_dir / 'pet_station.csv'
 
 lai_data_dir = PROJECT_ROOT / 'data/field_observations/vegetation/LAI/'
 lai_data_filepath = lai_data_dir / 'LAI_2025_Corrected.csv'
 
-# JN 11/15/26 Plotting directory should match method_id
 save_plots_dir = PROJECT_ROOT / 'results/plots/ET/'
 
 # JN 11/15/26 Not used, should match method_id
@@ -240,6 +271,15 @@ def get_daily_gw_levels(gw_df) -> pd.DataFrame:
     
     df["date"] = df["datetime"].dt.floor("D")
     df["time"] = df["datetime"].dt.strftime("%H:%M")
+    
+    # get daily extrema
+    daily_extrema = (
+        df.groupby(["well_id", "date"], as_index=False)
+        .agg(
+            gw_min=("ground_to_water_mm", "min"), #shallowest
+            gw_max=("ground_to_water_mm", "max"), #deepest
+        )
+    )
 
     # get groundwater levels for the following times
     times=("00:00", "04:00")
@@ -255,13 +295,28 @@ def get_daily_gw_levels(gw_df) -> pd.DataFrame:
         .reset_index()
         )
     
-    # get the next day's gw level at 00:00
-    daily["gw_24"] = (
-        daily
-        .sort_values("date")
-        .groupby("well_id")["gw_00"]
-        .shift(-1)
-        )
+    # Attach extrema from the complete subdaily dataset.
+    daily = daily.merge(
+        daily_extrema,
+        on=["well_id", "date"],
+        how="left",
+        validate="one_to_one",
+    )
+    
+    # Associate each midnight reading with the preceding calendar day.
+    next_midnight = (
+        daily[["well_id", "date", "gw_00"]]
+        .rename(columns={"gw_00": "gw_24"})
+        .copy()
+    )
+    next_midnight["date"] = next_midnight["date"] - pd.DateOffset(days=1)
+
+    daily = daily.merge(
+        next_midnight,
+        on=["well_id", "date"],
+        how="left",
+        validate="one_to_one",
+    )
     
     # enforce data completeness; drop  dates without needed gw levels
     daily = daily.dropna(subset=["gw_04", "gw_24"])
@@ -304,73 +359,167 @@ def get_daily_temperature(weather_subdaily_filepath: str) -> pd.DataFrame:
     # Return the dataframe 
     return daily_weather[['year', 'date', 'temp_25ft_C']]
 
-def get_PET(data_df: pd.DataFrame,
-            pet_df: pd.DataFrame, 
-            station_PET_df: pd.DataFrame, 
-            year: int, 
-            pet_col: str = "PET_mm_day") -> pd.DataFrame:
+def add_PET_to_gw(daily_gw: pd.DataFrame,
+            well_pet: pd.DataFrame, 
+            station_pet: pd.DataFrame, 
+            #year: int, 
+            pet_col: str) -> pd.DataFrame:
     """
-    Merges well-specific PET and station PET dataframes for a given year.
+    Adds daily PET data to groundwater records.
+
+ Well PET is matched by date and well_id. Station PET is matched by date.
+    PET_used_mm_day uses well PET when present, otherwise station PET.
 
     Parameters
     ----------
-    data_df : pd.DataFrame
-        DataFrame containing the main dataset.
-    pet_df : pd.DataFrame
-        DataFrame containing well-specific PET data.
-    station_PET_df : pd.DataFrame
-        DataFrame containing station PET data.
-    year : int
-        Year to filter the data on.
-    pet_col : str, optional
-        Column name for PET values in the input dataframes. Default is "PET_mm_day".
+    daily_gw : DataFrame
+        Daily groundwater records with 'date' and 'well_id'.
+    well_pet : DataFrame
+        Well PET records with 'Date', 'well_id', and pet_col.
+    station_pet : DataFrame
+        Station PET records with 'Date' and pet_col.
+    pet_col : str
+        Source column, e.g. 'PET_PM_mm_day' or 'PET_PT_mm_day'.
 
     Returns
     -------
-    pd.DataFrame
-        Merged DataFrame with well-specific and station PET values for the specified year.
+    DataFrame
+        A copy of daily_gw with PET values, source, and method added.
+        Missing PET remains NaN; it is never replaced with zero.
     """
-    # Clean and standardize the primary PET dataframe dates
-    pet_clean = pet_df.copy()
-    pet_clean["Date"] = pd.to_datetime(pet_clean["Date"])
+    
+    required = [
+        (daily_gw, {"date", "well_id"}, "daily groundwater"),
+        (well_pet, {"Date", "well_id", pet_col}, "well PET"),
+        (station_pet, {"Date", pet_col}, "station PET"),
+        ]
+    
+    for frame, columns, name in required:
+        missing = columns - set(frame.columns)
+        if missing:
+            raise ValueError(f"{name} is missing columns: {sorted(missing)}")
 
-    # If a station PET dataframe is provided, clean and standardize it too
-    if station_PET_df is not None:
-        station_PET_clean = station_PET_df.copy()
-
-        station_PET_clean["Date"] = pd.to_datetime(
-            station_PET_clean["Date"]
+    pet_output_cols = {
+        "PET_well_mm_day",
+        "PET_station_mm_day",
+        "PET_method",
+    }    
+    
+    existing = pet_output_cols & set(daily_gw.columns)
+    if existing:
+        raise ValueError(
+            f"Groundwater data already contains PET columns: {sorted(existing)}"
         )
 
-        # Filter the station PET data strictly for the requested year
-        station_PET_clean_year = station_PET_clean[
-            station_PET_clean["Date"].dt.year == year
-        ].copy()
+    gw = daily_gw.copy()
+    well = well_pet[["Date", "well_id", pet_col]].copy()
+    station = station_pet[["Date", pet_col]].copy()
+    
+    well = well.rename(columns={
+        "Date": "date",
+        pet_col: "PET_well_mm_day",
+        })
+    station = station.rename(columns={
+        "Date": "date",
+        pet_col: "PET_station_mm_day",
+        })
+    
+    # Assumes these dates represent the same local calendar-day convention.
+    for frame, name in [
+        (gw, "groundwater"),
+        (well, "well PET"),
+        (station, "station PET"),
+    ]:
+        frame["date"] = pd.to_datetime(frame["date"], errors="raise")
+        if frame["date"].isna().any():
+            raise ValueError(f"{name} contains missing dates.")
+        frame["date"] = frame["date"].dt.normalize()
 
-        # Rename the station PET column to differentiate it from the well-specific PET column during merge
-        station_PET_clean_year = station_PET_clean_year.rename(
-            columns={pet_col: "station_PET_mm_day"}
-        )
-
-    # MERGE DATASETS
-    # Left merge the primary PET data into the daily groundwater dataframe
-    # Match on both 'date' and 'well_id' so each well gets its specific daily PET
-    merged_df = data_df.merge(
-        pet_clean[["Date", "well_id", pet_col]],
-        left_on=["date", "well_id"],
-        right_on=["Date", "well_id"],
+    gw = gw.merge(
+        well,
+        on=["date", "well_id"],
         how="left",
+        validate="one_to_one",
+    )
+    gw = gw.merge(
+        station,
+        on="date",
+        how="left",
+        validate="many_to_one",
     )
 
-    # Left merge the station PET data (matches only by date, as station applies globally)
-    if station_PET_df is not None:
-        merged_df = merged_df.merge(
-            station_PET_clean_year[["Date", "station_PET_mm_day"]],
-            left_on=["date"],
-            right_on=["Date"],
-            how="left",
-        )
-    return merged_df
+    gw["PET_method"] = pet_col
+    
+    return gw
+
+# def get_PET(data_df: pd.DataFrame,
+#             pet_df: pd.DataFrame, 
+#             station_PET_df: pd.DataFrame, 
+#             year: int, 
+#             pet_col: str = "PET_PM_mm_day") -> pd.DataFrame:
+#     """
+#     Merges well-specific PET and station PET dataframes for a given year.
+
+#     Parameters
+#     ----------
+#     data_df : pd.DataFrame
+#         DataFrame containing the main dataset.
+#     pet_df : pd.DataFrame
+#         DataFrame containing well-specific PET data.
+#     station_PET_df : pd.DataFrame
+#         DataFrame containing station PET data.
+#     year : int
+#         Year to filter the data on.
+#     pet_col : str, optional
+#         Column name for PET values in the input dataframes. Default is "PET_mm_day".
+
+#     Returns
+#     -------
+#     pd.DataFrame
+#         Merged DataFrame with well-specific and station PET values for the specified year.
+#     """
+#     # Clean and standardize PET dataframe dates
+#     pet_clean = pet_df.copy()
+#     pet_clean["Date"] = pd.to_datetime(pet_clean["Date"])
+#     pet_clean = pet_clean.rename(columns={pet_col: "PET_mm_day"})
+
+#     # If a station PET dataframe is provided, clean and standardize it too
+#     if station_PET_df is not None:
+#         station_PET_clean = station_PET_df.copy()
+
+#         station_PET_clean["Date"] = pd.to_datetime(
+#             station_PET_clean["Date"]
+#         )
+
+#         # Filter the station PET data strictly for the requested year
+#         station_PET_clean_year = station_PET_clean[
+#             station_PET_clean["Date"].dt.year == year
+#         ].copy()
+
+#         # Rename the station PET column to differentiate it from the well-specific PET column during merge
+#         station_PET_clean_year = station_PET_clean_year.rename(
+#             columns={pet_col: "station_PET_mm_day"}
+#         )
+
+#     # MERGE DATASETS
+#     # Left merge the primary PET data into the daily groundwater dataframe
+#     # Match on both 'date' and 'well_id' so each well gets its specific daily PET
+#     merged_df = data_df.merge(
+#         pet_clean[["Date", "well_id", "PET_mm_day"]],
+#         left_on=["date", "well_id"],
+#         right_on=["Date", "well_id"],
+#         how="left",
+#     )
+
+#     # Left merge the station PET data (matches only by date, as station applies globally)
+#     if station_PET_df is not None:
+#         merged_df = merged_df.merge(
+#             station_PET_clean_year[["Date", "station_PET_mm_day"]],
+#             left_on=["date"],
+#             right_on=["Date"],
+#             how="left",
+#         )
+#     return merged_df
 
 def calculate_storage_recharge(df: pd.DataFrame) -> pd.DataFrame:
     """
@@ -390,21 +539,21 @@ def calculate_storage_recharge(df: pd.DataFrame) -> pd.DataFrame:
     # Calculate s, daily storage change (mm)
     df["S_mm"] = df["gw_24"] - df["gw_00"] 
     
+    # JN 12/17/2026: If min_periods>1, NAN values for R or S and VG calcs fail
+    def _smooth(s):
+        return s.rolling(window=SMOOTH_DAYS, min_periods=1).mean()
+    
     # if SMOOTH, smooth the resulting daily components 
     if SMOOTH:
-        df['R_mm'] = df.groupby('well_id')['R_mm'].transform(
-            lambda x: x.rolling(window=SMOOTH_DAYS, min_periods=1, center=False).mean()
-        )
-        df['S_mm'] = df.groupby('well_id')['S_mm'].transform(
-            lambda x: x.rolling(window=SMOOTH_DAYS, min_periods=1, center=False).mean()
-        )
+        df['R_mm'] = df.groupby('well_id')['R_mm'].transform(_smooth)
+        df['S_mm'] = df.groupby('well_id')['S_mm'].transform(_smooth)
 
     return df
 
 def average_sy(df_sy: pd.DataFrame, df_wells: pd.DataFrame) -> pd.DataFrame:
     """
     Calculates the average specific yield for each well 
-        based on soil texture and thickness.
+        based on Sy for the soil texture and its thickness
 
     Parameters:
     df_sy: a dataframe with specific yield information for each soil texture
@@ -432,6 +581,94 @@ def average_sy(df_sy: pd.DataFrame, df_wells: pd.DataFrame) -> pd.DataFrame:
     well_summary['average_Sy'] = well_summary['Sy_weighted'] / well_summary['thickness']
 
     return well_summary[['average_Sy']].reset_index()
+
+def process_date_and_year(df, raw_date_col, year):
+        df_clean = df.copy()
+        df_clean['date_dt'] = pd.to_datetime(df_clean[raw_date_col])
+        return df_clean[df_clean['date_dt'].dt.year == year]
+
+def prepare_merged_et_df(
+    df_input: pd.DataFrame,
+    #pet_df: pd.DataFrame,
+    #station_PET_df: pd.DataFrame = None,
+    df_well_logs: pd.DataFrame = None,
+    #pet_col: str = "PET_mm_day",
+    year: int = 2025,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Helper function to perform shared data cleaning, filtering,
+    cover mapping, and well log depth conversions.
+    """
+    ##TODO ensure that all of the datetimes work out correctly and that the merge is correct.
+    # Retrieve 'plant_type' and other well categories using your utility function
+    df = well_utils.get_well_categories(df_input)
+
+    # Ensure the 'year' column is numeric so we can filter exactly for the target year
+    df["year"] = pd.to_numeric(df["year"], errors="coerce")
+    df_year = df[df["year"] == year].copy()
+
+    # Convert dates to standard pandas datetime objects to ensure accurate merging
+    df_year["date"] = pd.to_datetime(df_year["date"])
+    
+    #merged_df = get_PET(df_year, pet_df, station_PET_df, year)
+    # # Clean and standardize the primary PET dataframe dates
+    # pet_clean = pet_df.copy()
+    # pet_clean["Date"] = pd.to_datetime(pet_clean["Date"])
+
+    # If a station PET dataframe is provided, clean and standardize it too
+    # if station_PET_df is not None:
+    #     station_PET_clean = station_PET_df.copy()
+    #     station_PET_clean["Date"] = pd.to_datetime(
+    #         station_PET_clean["Date"]
+    #     )
+
+    #     # Filter the station PET data strictly for the requested year
+    #     station_PET_clean_year = station_PET_clean[
+    #         station_PET_clean["Date"].dt.year == year
+    #     ].copy()
+
+    #     # Rename the PET column here so it doesn't collide with the primary PET column during merge
+    #     station_PET_clean_year = station_PET_clean_year.rename(
+    #         columns={pet_col: "station_PET_mm_day"}
+    #     )
+
+    # # MERGE DATASETS
+    # # Left merge the primary PET data into the daily groundwater dataframe
+    # # Match on both 'date' and 'well_id' so each well gets its specific daily PET
+    # merged_df = df_year.merge(
+    #     pet_clean[["Date", "well_id", pet_col]],
+    #     left_on=["date", "well_id"],
+    #     right_on=["Date", "well_id"],
+    #     how="left",
+    # )
+
+    # # Left merge the station PET data (matches only by date, as station applies globally)
+    # if station_PET_df is not None:
+    #     merged_df = merged_df.merge(
+    #         station_PET_clean_year[["Date", "station_PET_mm_day"]],
+    #         left_on=["date"],
+    #         right_on=["Date"],
+    #         how="left",
+    #     )
+
+    # DEFINE LAND COVER & PREPARE SOIL LOGS
+    def map_to_cover(plant):
+        if plant in ["Sedge", "Mixed Herbaceous"]:
+            return "Grass"
+        elif plant in ["Willow", "Lodgepole Pine"]:
+            return "Forest"
+        # If the plant isn't explicitly defined above, crash, name the culprit
+        raise ValueError(f"DATA ERROR: Unrecognized plant type '{plant}' found in dataset. Cannot map to cover_type.")
+
+    df_year["cover_type"] = df_year["plant_type"].apply(map_to_cover)
+
+    # Prepare well logs: Ensure depths are in millimeters to match the water table depth (gw_00)
+    logs = df_well_logs.copy()
+    if "start_depth_mm" not in logs.columns:
+        logs["start_depth_mm"] = logs["start_depth_cm"] * 10.0
+        logs["stop_depth_mm"] = logs["stop_depth_cm"] * 10.0
+
+    return df_year, logs
+
 
 def calculate_short_deployment_white_vars(daily_df: pd.DataFrame) -> pd.DataFrame:
     """
@@ -503,6 +740,167 @@ def calculate_short_deployment_white_vars(daily_df: pd.DataFrame) -> pd.DataFram
     
     return final_df.drop(columns=['gap_days', 'is_new_deployment', 'deployment_id'])
 
+
+def calculate_vg_theta(h, theta_r, theta_s, alpha, n):
+    """
+    Calculates the volumetric water content (theta) 
+    at a specific suction (or matric) head (h) 
+    using the Mualem-van Genuchten soil water retention model.
+    """
+    # If the soil is at or below the water table, it is fully saturated.
+    if h <= 0:
+        return theta_s
+        
+    # The m parameter is derived directly from n using the standard Mualem assumption.
+    m = 1.0 - (1.0 / n)
+    return theta_r + (theta_s - theta_r) / ((1.0 + (alpha * h)**n)**m)
+
+def get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0):
+    """
+    Numerically integrates the soil column over a fixed control volume to calculate 
+    the effective specific yield (Sy) for a 1 cm water table drop. 
+    
+    As an approximation, the calculation assumes the daily water table fall 
+    is a series of equilibrium profiles.
+    
+    This applies a kinematic drainage correction to account for 
+    slow-draining soils based on their saturated hydraulic conductivity (Ks).
+    """
+    # A water table above the ground surface means open water, 
+    # which has a specific yield of 0 for soil modeling purposes.
+    if wt_depth_cm <= 0:
+        return 0.0
+        
+    # Capillary Check: Determine if a gravel or open hole layer breaks the capillary rise. 
+    # Any coarse layer completely above the water table will break the hydraulic connection.
+    gravel_above = well_horizons[
+        (well_horizons['stop_depth_cm'] < wt_depth_cm) & 
+        (well_horizons['soil_texture_code'].isin(['GR', 'HOF']))
+    ]
+    
+    # Set the top boundary for integration. 
+    # If a capillary break exists, only integrate from the bottom of the break.
+    top_integration_boundary = gravel_above['stop_depth_cm'].max() if not gravel_above.empty else 0.0
+    
+    total_effective_sy = 0.0
+    
+    # Divide the soil column into 1 cm slices 
+    # from the top integration boundary down to the newly dropped water table.
+    slices = np.arange(top_integration_boundary, wt_depth_cm + 1.0, 1.0)
+    
+    for z in slices:
+        # Identify which soil horizon the current 1 cm slice falls into.
+        layer = well_horizons[
+            (well_horizons['start_depth_cm'] <= z) & 
+            (well_horizons['stop_depth_cm'] > z)
+        ]
+        if layer.empty:
+            continue
+            
+        texture_code = str(layer.iloc[0]['soil_texture_code']).strip()
+        
+        if texture_code in ['GR']:
+            # For each GRAVEL soil texture layer,
+            # only the 1 cm slice directly at the water table actually drains.
+            # All slices above it are already dry and contribute 0.0.
+            if z >= wt_depth_cm:
+                total_effective_sy += 0.20 # TODO: what is the basis for this number?
+            continue
+        
+        if texture_code in ['HO', 'HOF']:
+            if z >= wt_depth_cm:
+                total_effective_sy += 0.15 # TODO: what is the basis for this number?
+            continue
+
+        # Ensure the soil texture exists in the van Genuchten lookup table to avoid silent failures.
+        if texture_code not in vg_lookup:
+            raise KeyError(f"DATA ERROR: Soil code '{texture_code}' not in lookup.")
+            
+        params = vg_lookup[texture_code]
+        
+        # Calculate the suction (matric) head and resulting moisture content 
+        # before the 1 cm water table drop.
+        h_current = wt_depth_cm - z 
+        theta_current = calculate_vg_theta(
+            h_current, params['theta_r'], params['theta_s'], params['alpha'], params['n']
+        )
+        
+        # Calculate the suction head and resulting moisture content 
+        # after the 1 cm water table drop.
+        # TODO: What is suction head? 
+        h_dropped = (wt_depth_cm + 1.0) - z
+        theta_dropped = calculate_vg_theta(
+            h_dropped, params['theta_r'], params['theta_s'], params['alpha'], params['n']
+        )
+        
+        # The theoretical maximum specific yield 
+        # if the soil is given infinite time to drain completely.
+        sy_ultimate = max(0.0, theta_current - theta_dropped)
+        
+        # Ensure saturated hydraulic conductivity (Ks) exists 
+        # Use to scale the drainage time.
+        if 'Ks' not in params or pd.isna(params['Ks']):
+            raise KeyError(f"DATA ERROR: 'Ks' (Conductivity) is missing for soil texture '{texture_code}' in van_genuchten_lookup.")
+        ks_cm_day = params['Ks']
+        
+        if ks_cm_day > 0 and sy_ultimate > 0:
+            # Calculate the characteristic drainage time for this specific 1 cm slice of soil.
+            t_c = (sy_ultimate * 1.0) / ks_cm_day 
+            
+            # Scale the ultimate specific yield based on how much water 
+            # can physically drain within the 24-hour observation window.
+            sy_effective = sy_ultimate * (1.0 - np.exp(-observation_time_days / t_c))
+        else:
+            sy_effective = 0.0
+            
+        total_effective_sy += sy_effective
+        
+    # Ensure the final composite Sy remains bounded between physically possible limits (0 to 1).
+    return max(0.0, min(total_effective_sy, 1.0))
+
+def estimate_stand_water_et(
+    row: pd.Series,
+    use_pet: USE_PET_IF_STAND_WATER,
+) -> tuple[float, float]:
+    """
+    Handle a (midnight) groundwater level at or above the ground 
+
+    Parameters
+    ----------
+    row : pd.Series
+        Daily record. When USE_PET_IF_STAND_WATER is True, 
+        it must contain 'PET_well_mm_day'
+        or  'station_PET_mm_day', as produced by get_PET_to_gw().
+    use_pet : bool
+        If True, use well PET, falling back to station PET.
+        If False, leave ET unestimated.
+
+    Returns
+    -------
+    tuple[float, float]
+        (daily_et_mm, sy_star)
+
+        sy_star is NaN because neither soil-yield method is evaluated in
+        this branch. NaN ET means "not estimated", not zero ET.
+    """
+    if not use_pet:
+        return np.nan, np.nan
+
+    well_pet = row["PET_well_mm_day"]
+    station_pet = row.get("PET_station_mm_day", np.nan)
+
+    if pd.notna(well_pet):
+        return well_pet, np.nan
+
+    if pd.notna(station_pet):
+        return station_pet, np.nan
+
+    raise ValueError(
+        f"Missing well and station PET for well '{row['well_id']}' "
+        f"on {row['date'].date()} when gw_00 <= 0."
+    )
+
+
 def estimate_ET_White_constant_Sy(daily_df) -> pd.DataFrame:
     """
     Calculates ET in mm/day
@@ -549,14 +947,17 @@ def estimate_ET_White_constant_Sy(daily_df) -> pd.DataFrame:
         ]
     ].dropna()
 
-def estimate_ET_White_wavg_Sy(daily_df: pd.DataFrame, sy_df: pd.DataFrame) -> pd.DataFrame:
+def estimate_ET_White_wavg_Sy(
+        daily_df: pd.DataFrame,
+        sy_df: pd.DataFrame
+) -> pd.DataFrame:
     """
-    Calculate ET in mm/day
-        for each well in subdaily groundwater logger data
-        uses White (1932) WTF equation: ET = Sy * (R + S)
-        with Sy for each well that's a weighted
+    Calculate ET_g in mm/day using White (1932) equation ET = Sy * (R + S)
+        on each well in subdaily groundwater logger data
+
+    Sy for each well is a weighted
         average based on soil profile field data and Sy* estimates from 
-        Loheide et al (2008) <to verify> and <who else?>
+        Loheide et al (2005) Fig 10 (or is it 8?)
 
     Parameters:
     daily_df: daily groundwater dataframe with gw levels at key times
@@ -582,11 +983,6 @@ def estimate_ET_White_wavg_Sy(daily_df: pd.DataFrame, sy_df: pd.DataFrame) -> pd
 
     # Calculate daily ET
     df["ET_gw_mm"] = df["Sy_star"] * (df["R_mm"] + df["S_mm"])
-    df["ET_gw_mm"] = df["ET_gw_mm"]
-    
-    # JN 11/26/26 redundant, already updated/validated well_ids
-    # Validate/correct well_ids
-    #df = update_wells(df)
 
     return df[
         [
@@ -603,52 +999,65 @@ def estimate_ET_White_wavg_Sy(daily_df: pd.DataFrame, sy_df: pd.DataFrame) -> pd
         ]
     ].dropna()
 
-import pandas as pd
-
 def estimate_ET_White_Duke_Sy(
     daily_df: pd.DataFrame, 
     soil_df: pd.DataFrame, 
     rawls_df: pd.DataFrame,
-    pet_df: pd.DataFrame,
-    station_PET_df: pd.DataFrame = None,
-    year: int = 2025   
+    #pet_df: pd.DataFrame,
+    #station_PET_df: pd.DataFrame = None,
+    year: int = 2025,
+    #use_pet = USE_PET_IF_STAND_WATER,
 ) -> pd.DataFrame:
     """
-    Calculates ET using Duke's equation for Specific Yield (Sy), based on 
-    the soil parameters of the single horizon where the water table 
-    is currently fluctuating.
+    Calculates ET_g in mm/day using a modified White (1932) method;
+    Uses Duke (1972) and Brooks-Corey (1964) equations for Sy_a,
+    actual specific yield. 
+    
+    Soil parameters for B-C based on single horizon of water table at midnight
     
     Includes a capillary truncation check for overlying gravel layers ('GR').
-    If the water table is inside the effective capillary fringe, 
-    the White method is bypassed and ET is set to equal atmospheric PET.
     
-    if any required data is missing
+    Option if use_pet is true: If the water table is inside the 
+    effective capillary fringe, the White method is bypassed and ET 
+    is set to equal atmospheric PET.
+    NOTE: set to FALSE for now to aid assessment of different ET methods;
+          may not work if use_pet is false. 
+          JN trying to refactor, but low priority.
+    
+    If any required data is missing
     (e.g. soil horizons, water table, PET, or recharge parameters)
     the script will crash and raise a ValueError
+    
+    Parameters:
+    daily_df: daily groundwater dataframe with gw levels at key times
+    soil_df: A dataframe with soil texture profile for each well
+    
+    Returns:
+    populated "ET estimate" dataframe
     """
     METHOD_ID = "White_Duke"
     
     # Create clean copies
+    soil_clean = soil_df.copy()
     df = daily_df.copy()
     df['date'] = pd.to_datetime(df['date'])
     df = df[df['date'].dt.year == year].copy()
-    
-    # SKIP: validate and rename wells, already done in get_daily_gw_levels()
-    #df = update_wells(df)
-
-    soil_clean = soil_df.copy()
-    
+    df = df.sort_values(by=['well_id', 'date'])
+   
     # Get R and S for White WTF
     df = calculate_storage_recharge(df)
     
     # TODO: should this be calculated in storage_recharge function rather
     # than a separate call each time? Or is it specific to Duke calcs? and 
     # if so, why?
-    df = calculate_short_deployment_white_vars(df)
-    df = get_PET(df, pet_df, station_PET_df, year)
+    # df = calculate_short_deployment_white_vars(df)
+    
+    # if use_pet:
+    #     df = add_PET_to_gw(df, pet_df, station_PET_df, year)
 
-    # Create dictionary lookup for Rawls parameters
-    rawls_lookup = rawls_df.set_index('soil_texture_code').to_dict(orient='index')
+    # Create dictionary lookup for B-C params from Rawls et al (1982)
+    rawls_lookup =(rawls_df.set_index('soil_texture_code')
+                           .to_dict(orient='index'))
     
     # Store calculated values
     calculated_sy_list = []
@@ -661,54 +1070,40 @@ def estimate_ET_White_Duke_Sy(
         
         # Ensure groundwater depth exists before calculating
         if 'gw_00' not in row or pd.isna(row['gw_00']):
-            raise ValueError(f"DATA ERROR: Missing groundwater depth (gw_00) for well '{current_well}' on {current_date}.")
+            raise ValueError(f"DATA ERROR: Missing groundwater depth (gw_00) "
+                             f"for well '{current_well}' on {current_date}.")
             
         # Groundwater depth at midnight is stored in mm in 'gw_00'. 
         # Convert to cm to match soil depths.
-        raw_wt_cm = row['gw_00'] / 10.0
+        wt_depth_cm = row['gw_00'] / 10.0
         
         # ---------------------------------------------------------
-        # REGIME 0: STANDING WATER (Negative or Zero Depth) ET=PET
+        # STANDING WATER CHECK (Negative or Zero Depth)
         # ---------------------------------------------------------
+        # If the water table is at or above the ground surface, 
+        # bypass the soil mechanics and set ET directly to PET or NAN.
+        #
         # TODO: Address two questions:
         # 1. Is it valid to assume that ET=PET when standing water?
         # Some plants may close stomata in response to flooding,
         # unclear of the extent. Some sedges have adaptations, but MH and Willow?
         # 2. If WTD is 0 at midnight, 
-        #   is it fair to assume ET=PET for the whole day?
-        if raw_wt_cm <= 0.0:
+        #   is it fair to assume ET=PET for the whole day?    
+        if wt_depth_cm <= 0.0:
             
-            # Water is at or above the ground surface at midnight,
-            # bypass soil properties entirely.
-            layer_sy = 0.0 
+            daily_et, layer_sy = estimate_stand_water_et(row,
+                                                         USE_PET_IF_STAND_WATER)
             
-            pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
-            station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
-            
-            if pd.notna(pet_val):
-                daily_et = pet_val
-            elif pd.notna(station_pet_val):
-                daily_et = station_pet_val
-            else:
-                raise ValueError(
-                    f"DATA ERROR: Missing both local and station PET data for well '{current_well}' "
-                    f"on {current_date} during a standing water event."
-                )
-            
-            # Append the results and immediately skip to the next day
+            # Append the results and skip to the next day
             calculated_sy_list.append(layer_sy)
-            calculated_et_list.append(daily_et)
-            
-            # TODO: confirm that continue drops out of "for" loop, skips to next day
+            calculated_et_list.append(daily_et)            
             continue
-            
         # ---------------------------------------------------------
-        # Otherwise wt_depth_cm is safely strictly positive?
-        wt_depth_cm = raw_wt_cm
 
         # Filter the soil survey to find horizons belonging to ONLY this well
         well_horizons = soil_clean[soil_clean['well_id'] == current_well].copy()
         
+        # Skip if no soil profile data is available for this well.
         if well_horizons.empty:
             print(f"DATA ERROR: No soil horizon for well '{current_well}'.")
             # Append NaNs and continue to the next day
@@ -716,7 +1111,7 @@ def estimate_ET_White_Duke_Sy(
             calculated_et_list.append(np.nan)
             continue
 
-        # Find the single horizon containing the water table at midnight
+        # Find the horizon containing the water table at midnight
         # TODO: Why only consider single horizon at midnight?
         active_horizon = well_horizons[
             (well_horizons['start_depth_cm'] <= wt_depth_cm) & 
@@ -742,31 +1137,48 @@ def estimate_ET_White_Duke_Sy(
 
         # Capillary Truncation Check: Find any gravel sitting ABOVE the active water table.
         # Gravel has pores too large to support a capillary fringe, acting as a hydraulic barrier.
-        # TODO: This is cool, but we may have gravel documented where there's a single large rock,
-        #       not in a horizontal band. Does that have the same effect when surrounded by soil?
-        # TODO: Consider how/when we document and assign GR if we use this approach.
+        # TODO: Check sy assignment for GR, HO. We do not have Corey-Brooks (1964) param definitions,
+        #       so we're assigning Sy = 0.23 for now. What should it be?
+        #       Note that in soil profile logs, GR assignment seems reasonable, checked twice.
         gravel_above = well_horizons[
             (well_horizons['stop_depth_cm'] < wt_depth_cm) & 
-            (well_horizons['soil_texture_code'].isin(['GR']))
+            (well_horizons['soil_texture_code'].isin(['GR', 'HOF']))
         ]
 
         # Get Parameters to Set Effective Air-Entry Pressure (ha)
-        # TODO: Evidence that HO cannot hold a capillary fringe?
-        if texture_code in ['GR', 'HO']:
+        # TODO: P1! Evidence that HO cannot hold a capillary fringe? But otherwise
+        #       don't have Rawls params for HO. Need a solution!
+
+        if texture_code in ['GR', 'HO', 'HOF']:
             # The water table is currently inside a gravel layer. 
             # Gravel cannot hold a capillary fringe above the water table.
+            # TODO: P1, Include HO and HOF in "active gravel" mode??
             is_gravel_active = True
             ha_eff = 0.0
             # TODO: for GR and HO use consistent Sy for all ET calc methods
-            #       as defined in a shared sy_lookup table (sy_data_filepath);
-            #       consider a generic method for getting the Sy from it?
-            layer_sy = 0.23 # Fixed generic specific yield for medium gravel
+            #       as defined in a shared sy_lookup table (sy_data_filepath)
+            #       with a generic method for retrieving,
+            #       or set at top of file, SY_GRAVEL, SY_HO
+            if texture_code == 'GR': 
+                layer_sy = SY_GRAVEL # Defined at top of file
+            elif texture_code == 'HOF': 
+                layer_sy = SY_HOF
+            elif texture_code == 'HO': 
+                layer_sy = SY_HO
         else:
             is_gravel_active = False
-            
+
             if texture_code not in rawls_lookup:
-                raise ValueError(f"DATA ERROR: Soil code '{texture_code}' for well '{current_well}' not in Rawls lookup.")
+                raise ValueError(f"DATA ERROR: Soil texture '{texture_code}' "
+                                 f"for well '{current_well}' "
+                                 f"not in Duke lookup.")
             
+            # TODO: we are using geometric mean from Rawls and Brakensiek (1989)
+            #       Table III, but should we also test the arithmetic mean? 
+            #       JN added arithmetic means to Duke_lookup.csv, 
+            #       See ha_cm_arithmetic, lambda_arithmetic. Code this option,
+            #       Does it give more reasonable Sy and ET estimates? 
+            #       Should we do a sensitivity analysis?
             # Get params per soil texture
             params = rawls_lookup[texture_code]
             
@@ -775,10 +1187,16 @@ def estimate_ET_White_Duke_Sy(
                 # phi (Porosity): The total volume fraction of soil pores.
                 phi = params['phi']
                 
-                # Sr (Residual Saturation): fraction of the bulk volume 
+                # Sr (residual saturation): fraction of the soil’s void space 
+                #                           occupied by immobile wetting phase
+                #                           (water has drained relative
+                #                            a water table, in equilibrium)
+                sr = params['Sr']
+                
+                # WARNING Note: Sr is not SR.
+                # SR (specific retention):  fraction of soil's bulk volume 
                 #                           occupied by immobile wetting phase,
                 #                           held by capillary/matric tension.
-                sr = params['Sr']
                 
                 # ha_cm (Air-entry or bubble pressure): approx. the capillary
                 #       head pressure when air phase first becomes continuous.
@@ -787,14 +1205,17 @@ def estimate_ET_White_Duke_Sy(
                 # lam (Lambda): Pore-size distribution index; controls
                 #               how fast water drains as tension increases.
                 lam = params['lambda']
+                
             except KeyError as missing_key:
-                raise ValueError(f"DATA ERROR: Parameter {missing_key} missing for soil texture '{texture_code}'.")
+                raise ValueError(f"DATA ERROR: Duke parameter {missing_key} "
+                                 f"missing for soil texture '{texture_code}'.")
                 
             # max_sy: The absolute maximum water the soil can release 
             #         if drained completely by gravity.
+            #         NOTE: SR in Duke (1972) = Sr in Rawls (re-check?)
             max_sy = phi - sr
 
-            # Calculate Effective Air-Entry Pressure (ha_eff)
+            # Calculate Effective Air-Entry Pressure Head (ha_eff)
             # If gravel sits above the water table, the capillary fringe stops at the gravel boundary.
             # We shrink the air-entry pressure to match the available vertical space.
             if not gravel_above.empty:
@@ -802,6 +1223,7 @@ def estimate_ET_White_Duke_Sy(
                 dist_to_gravel = wt_depth_cm - gravel_bottom_cm
                 ha_eff = min(ha_cm, max(0.0, dist_to_gravel))
             else:
+                # Assume air entry pressure head = capillary fringe thickness above the WT
                 ha_eff = ha_cm
 
         # Calculate Specific Yield and ET
@@ -817,8 +1239,7 @@ def estimate_ET_White_Duke_Sy(
         #     #       Otherwise,if wt_depth_cm <= ha_eff,
         #     #       Would Sy be 0 or Sy_a?
         #     #       Should be based on soil texture in delta_z,
-        #     #       the profile within change in WT depth for that day,
-        #     #       or delta_z + h_eff, the full region of drainage.
+        #     #       the profile within change in WT depth + h_eff for day?
         #     layer_sy = 0.0
             
         #     pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
@@ -835,13 +1256,14 @@ def estimate_ET_White_Duke_Sy(
         #         )
                 
         else:
-            # REGIME 2: Normal soil unsaturated drainage
+            # REGIME 2: Mineral soil with unsaturated zone drainage
             if 'R_mm' not in row or pd.isna(row['R_mm']) or 'S_mm' not in row or pd.isna(row['S_mm']):
                 raise ValueError(
                     f"DATA ERROR: Missing recharge (R_mm) or storage (S_mm) for well '{current_well}' on {current_date}."
                 )
                 
-            # Apply Duke's equation
+            # Apply Duke (1972) Equation 8:
+            # Sy[1-(Pb/gamma*H)^lambda] where Pb/gamma = bubbling pressure head
             depth_factor = 1.0 - ((ha_eff / wt_depth_cm) ** lam)
             # KLS 12/01/26 Fix to correct negative ET calc
             layer_sy = max(0.0, max_sy * depth_factor)
@@ -869,7 +1291,6 @@ def estimate_ET_White_Duke_Sy(
     # Attach the arrays of calculated values as new columns 
     df['Sy_star'] = calculated_sy_list 
     df['ET_gw_mm'] = calculated_et_list
-    df["ET_gw_mm"] = df["ET_gw_mm"]
     df['method_id'] = METHOD_ID
     
     
@@ -893,91 +1314,112 @@ def estimate_ET_White_VG(
     daily_df: pd.DataFrame, 
     soil_df: pd.DataFrame, 
     vg_df: pd.DataFrame, 
-    pet_df: pd.DataFrame,
-    station_PET_df: pd.DataFrame = None,
     year: int = 2025,
 ) -> pd.DataFrame:
     """
-    Calculates daily groundwater evapotranspiration (ET_g) using a modified White method.
-    This dynamically calculates specific yield using van Genuchten parameters and a 
-    kinematic drainage time correction to account for delayed yield in heavy soils.
+    Calculates daily groundwater evapotranspiration (ET_g) 
+    using a modified White method.
+    
+    Calculates specific yield using van Genuchten (1980) equation
+    with parameters from ROSETTA, but applied and integrated across 1-cm
+    slides from the water table upward to the surface (or gravel/HOF layer).
+    
+    A kinematic drainage time correction accounts for short drainage
+    timescale, i.e. delayed or truncated yield (in time) 
     """
     
     METHOD_ID = "White_VG"
     
+    # Create clean copies
+    soil_clean = soil_df.copy()
     df = daily_df.copy()
     df['date'] = pd.to_datetime(df['date'])
     df = df[df['date'].dt.year == year].copy()
-    
     df = df.sort_values(by=['well_id', 'date'])
-    # JN 11/26/26 redundant, already updated/validated well_ids
-    #df = update_wells(df)
-    
-    soil_clean = soil_df.copy()
 
-    # JN 11/26/26 Do not want to smooth midnight, smooth R
-    # df['gw_00_smooth'] = df.groupby('well_id')['gw_00'].transform(
-    #     lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-    # )
-    
-    # 2. OVERWRITE THE RAW DATA SO THE WHITE METHOD ONLY SEES THE CLEAN SIGNAL
-    # df['gw_00'] = df['gw_00_smooth']
-
-    # 3.  CALCULATE RECHARGE
+    # Get R and S for White WTF
     df = calculate_storage_recharge(df) #smooth now happens here if SMOOTH=T
-    df = get_PET(df, pet_df, station_PET_df, year)
-
+    
+    # if use_pet:
+    #     df = add_PET_to_gw(df, pet_df, station_PET_df, year)
+    
+    # Create dictionary lookup for VG (1980) params from Rosetta
     vg_lookup = vg_df.set_index('soil_texture_code').to_dict(orient='index')
     
+    # Store calculated values
     calculated_sy_list = []
     calculated_et_list = []      
 
+    # Loop through each daily groundwater record
     for _, row in df.iterrows():
         current_well = row['well_id']
         
-        # Skip calculations if the smoothed groundwater data is missing for the day.
+        # Skip calculations if the groundwater data is missing for the day.
         if 'gw_00' not in row or pd.isna(row['gw_00']):
             calculated_sy_list.append(np.nan)
             calculated_et_list.append(np.nan)
             continue
             
+        # Convert units from mm to cm (below the ground surface)
         wt_depth_cm = row['gw_00'] / 10.0
-        
-        # Determine the most localized Potential Evapotranspiration (PET) value available.
-        pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
-        station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
-        active_pet = pet_val if pd.notna(pet_val) else station_pet_val
 
+        # ---------------------------------------------------------
+        # STANDING WATER CHECK (Negative or Zero Depth)
+        # ---------------------------------------------------------
         # If the water table is at or above the ground surface, 
-        # bypass the soil mechanics and set ET directly to PET.
+        # bypass the soil mechanics and set ET directly to PET or NAN.
+        #
+        # TODO: Address two questions:
+        # 1. Is it valid to assume that ET=PET when standing water?
+        # Some plants may close stomata in response to flooding,
+        # unclear of the extent. Some sedges have adaptations, but MH and Willow?
+        # 2. If WTD is 0 at midnight, 
+        #   is it fair to assume ET=PET for the whole day?        
         if wt_depth_cm <= 0.0:
-            calculated_sy_list.append(0.0)
-            calculated_et_list.append(active_pet if pd.notna(active_pet) else 0.0)
-            continue
+                      
+            daily_et, layer_sy = estimate_stand_water_et(row,
+                                                         USE_PET_IF_STAND_WATER)
             
+            # Append the results and skip to the next day
+            calculated_sy_list.append(layer_sy)
+            calculated_et_list.append(daily_et)            
+            continue
+        # ---------------------------------------------------------
+ 
         well_horizons = soil_clean[soil_clean['well_id'] == current_well].copy()
         
         # Skip if no soil profile data is available for this well.
         if well_horizons.empty:
+            # Append NaNs and continue to the next day
             calculated_sy_list.append(np.nan)
             calculated_et_list.append(np.nan)
             continue
 
+        # Find the horizon containing the water table at midnight
+        # TODO: Why only consider single horizon at midnight?
         active_horizon = well_horizons[
             (well_horizons['start_depth_cm'] <= wt_depth_cm) & 
             (well_horizons['stop_depth_cm'] > wt_depth_cm)
         ]
         
         # Skip if the water table sits outside the defined soil profile depths.
+        # TODO: VG Validation, add breakpoint here, ever get set to NAN?
         if active_horizon.empty:
+            # Append NaNs to keep lists the same length as the DataFrame
             calculated_sy_list.append(np.nan)
             calculated_et_list.append(np.nan)
+            # skip to the next day in the loop
             continue
 
-        # Calculate the dynamically scaled specific yield based on soil texture and drainage time.
-        layer_sy = get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0)
+        # Calculate a dynamically scaled Sy 
+        # based on soil texture and drainage time.
+        layer_sy = get_composite_sy_kinematic(wt_depth_cm, 
+                                              well_horizons, 
+                                              vg_lookup, 
+                                              observation_time_days=1.0)
         
-        # Convert the observed storage and recharge signals into physical water depth using the calculated specific yield.
+        # Convert the observed storage and recharge signals 
+        # into physical water depth using the calculated specific yield.
         daily_et = layer_sy * (row["R_mm"] + row["S_mm"])
         
         # JN 11/26/26 Do not overwrite negative ET here, do it for all as a filter
@@ -1010,137 +1452,137 @@ def estimate_ET_White_VG(
         ]
     ]
 
-def estimate_ET_White_VG_Smoothed(
-    daily_df: pd.DataFrame, 
-    soil_df: pd.DataFrame, 
-    vg_df: pd.DataFrame, 
-    pet_df: pd.DataFrame,
-    station_PET_df: pd.DataFrame = None,
-    year: int = 2025,
-    smoothing_window: int=SMOOTH_DAYS  
-) -> pd.DataFrame:
-    """
-    WARNING: Probably doesn't work anymore because JN moved smoothing
-    to calculate_storage_recharge() method on 11/26/26.
+# def estimate_ET_White_VG_Smoothed(
+#     daily_df: pd.DataFrame, 
+#     soil_df: pd.DataFrame, 
+#     vg_df: pd.DataFrame, 
+#     pet_df: pd.DataFrame,
+#     station_PET_df: pd.DataFrame = None,
+#     year: int = 2025,
+#     smoothing_window: int=SMOOTH_DAYS  
+# ) -> pd.DataFrame:
+#     """
+#     WARNING: Probably doesn't work anymore because JN moved smoothing
+#     to calculate_storage_recharge() method on 11/26/26.
     
-    Calculates daily groundwater evapotranspiration (ET_g) using a modified White method.
-    This dynamically calculates specific yield using van Genuchten parameters and a 
-    kinematic drainage time correction to account for delayed yield in heavy soils.
-    """
+#     Calculates daily groundwater evapotranspiration (ET_g) using a modified White method.
+#     This dynamically calculates specific yield using van Genuchten parameters and a 
+#     kinematic drainage time correction to account for delayed yield in heavy soils.
+#     """
     
-    METHOD_ID = "White_VG_Smooth"
+#     METHOD_ID = "White_VG_Smooth"
     
-    df = daily_df.copy()
-    df['date'] = pd.to_datetime(df['date'])
-    df = df[df['date'].dt.year == year].copy()
+#     df = daily_df.copy()
+#     df['date'] = pd.to_datetime(df['date'])
+#     df = df[df['date'].dt.year == year].copy()
     
-    df = df.sort_values(by=['well_id', 'date'])
-    # JN 11/26/26 redundant, already updated/validated well_ids
-    #df = update_wells(df)
+#     df = df.sort_values(by=['well_id', 'date'])
+#     # JN 11/26/26 redundant, already updated/validated well_ids
+#     #df = update_wells(df)
     
-    soil_clean = soil_df.copy()
+#     soil_clean = soil_df.copy()
 
-    # JN 11/26/26 Do not want to smooth midnight, smooth R
-    df['gw_00_smooth'] = df.groupby('well_id')['gw_00'].transform(
-        lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-    )
+#     # JN 11/26/26 Do not want to smooth midnight, smooth R
+#     df['gw_00_smooth'] = df.groupby('well_id')['gw_00'].transform(
+#         lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
+#     )
     
-    # 2. OVERWRITE THE RAW DATA SO THE WHITE METHOD ONLY SEES THE CLEAN SIGNAL
-    df['gw_00'] = df['gw_00_smooth']
+#     # 2. OVERWRITE THE RAW DATA SO THE WHITE METHOD ONLY SEES THE CLEAN SIGNAL
+#     df['gw_00'] = df['gw_00_smooth']
 
-    # 3.  CALCULATE RECHARGE
-    df = calculate_storage_recharge(df) #smooth now happens here if SMOOTH=T
-    df = get_PET(df, pet_df, station_PET_df, year)
+#     # 3.  CALCULATE RECHARGE
+#     df = calculate_storage_recharge(df) #smooth now happens here if SMOOTH=T
+#     df = get_PET(df, pet_df, station_PET_df, year)
 
-    vg_lookup = vg_df.set_index('soil_texture_code').to_dict(orient='index')
+#     vg_lookup = vg_df.set_index('soil_texture_code').to_dict(orient='index')
     
-    calculated_sy_list = []
-    calculated_et_list = []      
+#     calculated_sy_list = []
+#     calculated_et_list = []      
 
-    for _, row in df.iterrows():
-        current_well = row['well_id']
+#     for _, row in df.iterrows():
+#         current_well = row['well_id']
         
-        # Skip calculations if the smoothed groundwater data is missing for the day.
-        if 'gw_00_smooth' not in row or pd.isna(row['gw_00_smooth']):
-            calculated_sy_list.append(np.nan)
-            calculated_et_list.append(np.nan)
-            continue
+#         # Skip calculations if the smoothed groundwater data is missing for the day.
+#         if 'gw_00_smooth' not in row or pd.isna(row['gw_00_smooth']):
+#             calculated_sy_list.append(np.nan)
+#             calculated_et_list.append(np.nan)
+#             continue
             
-        wt_depth_cm = row['gw_00_smooth'] / 10.0
+#         wt_depth_cm = row['gw_00_smooth'] / 10.0
         
-        # Determine the most localized Potential Evapotranspiration (PET) value available.
-        pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
-        station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
-        active_pet = pet_val if pd.notna(pet_val) else station_pet_val
+#         # Determine the most localized Potential Evapotranspiration (PET) value available.
+#         pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
+#         station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
+#         active_pet = pet_val if pd.notna(pet_val) else station_pet_val
 
-        # If the water table is at or above the ground surface, bypass the soil mechanics and set ET directly to PET.
-        if wt_depth_cm <= 0.0:
-            calculated_sy_list.append(0.0)
-            calculated_et_list.append(active_pet if pd.notna(active_pet) else 0.0)
-            continue
+#         # If the water table is at or above the ground surface, bypass the soil mechanics and set ET directly to PET.
+#         if wt_depth_cm <= 0.0:
+#             calculated_sy_list.append(0.0)
+#             calculated_et_list.append(active_pet if pd.notna(active_pet) else 0.0)
+#             continue
             
-        well_horizons = soil_clean[soil_clean['well_id'] == current_well].copy()
+#         well_horizons = soil_clean[soil_clean['well_id'] == current_well].copy()
         
-        # Skip if no soil profile data is available for this well.
-        if well_horizons.empty:
-            calculated_sy_list.append(np.nan)
-            calculated_et_list.append(np.nan)
-            continue
+#         # Skip if no soil profile data is available for this well.
+#         if well_horizons.empty:
+#             calculated_sy_list.append(np.nan)
+#             calculated_et_list.append(np.nan)
+#             continue
 
-        active_horizon = well_horizons[
-            (well_horizons['start_depth_cm'] <= wt_depth_cm) & 
-            (well_horizons['stop_depth_cm'] > wt_depth_cm)
-        ]
+#         active_horizon = well_horizons[
+#             (well_horizons['start_depth_cm'] <= wt_depth_cm) & 
+#             (well_horizons['stop_depth_cm'] > wt_depth_cm)
+#         ]
         
-        # Skip if the water table sits outside the defined soil profile depths.
-        if active_horizon.empty:
-            calculated_sy_list.append(np.nan)
-            calculated_et_list.append(np.nan)
-            continue
+#         # Skip if the water table sits outside the defined soil profile depths.
+#         if active_horizon.empty:
+#             calculated_sy_list.append(np.nan)
+#             calculated_et_list.append(np.nan)
+#             continue
 
-        # Calculate the dynamically scaled specific yield based on soil texture and drainage time.
-        layer_sy = get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0)
+#         # Calculate the dynamically scaled specific yield based on soil texture and drainage time.
+#         layer_sy = get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0)
         
-        # Convert the observed storage and recharge signals into physical water depth using the calculated specific yield.
-        # JN 11/26/26 This will likely puke now!
-        raw_daily_et = layer_sy * (row["R_mm_smooth"] + row["S_mm_smooth"])
+#         # Convert the observed storage and recharge signals into physical water depth using the calculated specific yield.
+#         # JN 11/26/26 This will likely puke now!
+#         raw_daily_et = layer_sy * (row["R_mm_smooth"] + row["S_mm_smooth"])
         
-        # Prevent ET from dropping below zero due to noise or sudden positive storage fluctuations.
-        # daily_et = max(0.0, raw_daily_et)
+#         # Prevent ET from dropping below zero due to noise or sudden positive storage fluctuations.
+#         # daily_et = max(0.0, raw_daily_et)
         
-        # # Cap the calculated evapotranspiration so it does not exceed the maximum atmospheric demand (PET).
-        # if pd.notna(active_pet):
-        #     daily_et = min(daily_et, active_pet)
+#         # # Cap the calculated evapotranspiration so it does not exceed the maximum atmospheric demand (PET).
+#         # if pd.notna(active_pet):
+#         #     daily_et = min(daily_et, active_pet)
 
-        calculated_sy_list.append(layer_sy)
-        calculated_et_list.append( raw_daily_et )
+#         calculated_sy_list.append(layer_sy)
+#         calculated_et_list.append( raw_daily_et )
 
-    df['Sy_star'] = calculated_sy_list 
-    df['ET_gw_mm'] = calculated_et_list
-    df['method_id'] = METHOD_ID
+#     df['Sy_star'] = calculated_sy_list 
+#     df['ET_gw_mm'] = calculated_et_list
+#     df['method_id'] = METHOD_ID
     
-    return df[
-        [
-            "date",
-            "doy",
-            "year",
-            "well_id",
-            "ET_gw_mm",
-            "R_mm",
-            "S_mm",
-            "Sy_star",
-            "method_id",
-            "gw_00"
-        ]
-    ]
+#     return df[
+#         [
+#             "date",
+#             "doy",
+#             "year",
+#             "well_id",
+#             "ET_gw_mm",
+#             "R_mm",
+#             "S_mm",
+#             "Sy_star",
+#             "method_id",
+#             "gw_00"
+#         ]
+#     ]
 
 def estimate_ET_Shaw(
     daily_df: pd.DataFrame,
-    pet_df: pd.DataFrame,
+    #pet_df: pd.DataFrame,
     df_well_logs: pd.DataFrame,
     df_extinction: pd.DataFrame,
-    station_PET_df: pd.DataFrame = None,
-    pet_col: str = "PET_mm_day",
+    # station_PET_df: pd.DataFrame = None,
+    # pet_col: str = "PET_mm_day",
     year: int = 2025,
 ) -> pd.DataFrame:
     """Calculates Groundwater Evapotranspiration (GWET) based on the Shaw method
@@ -1153,10 +1595,10 @@ def estimate_ET_Shaw(
     # PREPARE AND FILTER DATA USING HELPER
     merged_df, logs = prepare_merged_et_df(
         df_input=daily_df,
-        pet_df=pet_df,
-        station_PET_df=station_PET_df,
+        #pet_df=pet_df,
+        #station_PET_df=station_PET_df,
         df_well_logs=df_well_logs,
-        pet_col=pet_col,
+        #pet_col=pet_col,
         year=year,
     )
 
@@ -1174,21 +1616,21 @@ def estimate_ET_Shaw(
 
         # Safely extract the fallback station PET, returning NaN if it doesn't exist
         station_PET = (
-            row["station_PET_mm_day"]
-            if "station_PET_mm_day" in row
+            row["PET_station_mm_day"]
+            if "PET_station_mm_day" in row
             else np.nan
         )
 
         # Determine the active PET to use for the calculation
-        if pd.notna(row[pet_col]):
+        if pd.notna(row["PET_well_mm_day"]):
             # Primary PET data is available
-            active_pet = row[pet_col]
+            active_pet = row["PET_well_mm_day"]
         elif pd.notna(station_PET):
             # Primary is missing, use fallback and print a notification statement
             active_pet = station_PET
-            print(
-                f"Notice: Missing specific PET for Well {well} on {date_str}. Substituted with Station PET ({active_pet:.3f} mm)."
-            )
+            # print(
+            #     f"Notice: Missing specific PET for Well {well} on {date_str}. Substituted with Station PET ({active_pet:.3f} mm)."
+            # )
         else:
             # No PET data available at all to drive ET, return NaN
             return np.nan
@@ -1291,6 +1733,166 @@ def estimate_ET_Shaw(
             "gw_00",
         ]
     ].dropna(subset=["ET_gw_mm"])
+
+# def calculate_GWET_shaw(
+#     daily_df: pd.DataFrame,
+#     pet_df: pd.DataFrame,
+#     df_well_logs: pd.DataFrame,
+#     df_extinction: pd.DataFrame,
+#     station_PET_df: pd.DataFrame = None,
+#     pet_col: str = "PET_mm_day",
+#     year: int = 2025,
+# ) -> pd.DataFrame:
+#     """Calculates Groundwater Evapotranspiration (GWET) based on the Shah method
+
+#     (Equation 17). This function evaluates the limiting soil layer in the
+#     vadose zone and calculates ET directly from Potential Evapotranspiration
+#     (PET). If specific well PET is missing, it falls back to station PET and
+#     notifies the user.
+#     """
+
+#     # PREPARE AND FILTER DATA USING HELPER
+#     merged_df, logs = prepare_merged_et_df(
+#         df_input=daily_df,
+#         pet_df=pet_df,
+#         station_PET_df=station_PET_df,
+#         df_well_logs=df_well_logs,
+#         pet_col=pet_col,
+#         year=year,
+#     )
+
+
+#     def apply_shaw_equation(row):
+#         """Applies Equation 17 for a single day at a single well.
+
+#         GWET/PET = 1 (for d <= d'') GWET/PET = y0 + exp(-b(d - d'')) (for d >
+#         d'')
+#         """
+#         wtd_mm = row["gw_00"]
+#         well = row["well_id"]
+#         cover = row["cover_type"]
+#         date_str = row["date"].strftime("%Y-%m-%d")
+
+#         # Safely extract the fallback station PET, returning NaN if it doesn't exist
+#         station_PET = (
+#             row["station_PET_mm_day"]
+#             if "station_PET_mm_day" in row
+#             else np.nan
+#         )
+
+#         # Determine the active PET to use for the calculation
+#         if pd.notna(row[pet_col]):
+#             # Primary PET data is available
+#             active_pet = row[pet_col]
+#         elif pd.notna(station_PET):
+#             # Primary is missing, use fallback and print a notification statement
+#             active_pet = station_PET
+#             print(
+#                 f"Notice: Missing specific PET for Well {well} on {date_str}. Substituted with Station PET ({active_pet:.3f} mm)."
+#             )
+#         else:
+#             # No PET data available at all to drive ET, return NaN
+#             return np.nan
+
+#         # If water table depth is missing, we cannot calculate GWET
+#         if pd.isna(wtd_mm):
+#             return np.nan
+#         try:
+#             # ISOLATE VADOSE ZONE: Filter soil logs to only include layers ABOVE the current water table
+#             vadose_zone = logs[
+#                 (logs["well_id"] == well) & (logs["start_depth_mm"] < wtd_mm)
+#             ]
+#             # Exclude Highly Organic ('HO') layers as they usually don't dictate the capillary block
+#             vadose_mineral = vadose_zone[vadose_zone["soil_texture_code"] != "HO"]
+#         except KeyError as missing_key:
+#                 raise ValueError(
+#                     f"DATA ERROR: The data is missing for {well} on {date_str}. Please check the soil logs and ensure all required columns are present."
+#                 )
+
+#         # Get the unique soil texture codes currently present in the vadose zone
+#         textures = vadose_mineral["soil_texture_code"].unique()
+
+#         # Lookup the extinction parameters (y0, b, d'') for these specific textures
+#         ext_params = df_extinction[
+#             df_extinction["Soil Texture Code"].isin(textures)
+#         ]
+
+#         # If no matching parameters are found in the lookup table, assume fully coupled
+#         if ext_params.empty:
+#             return active_pet
+
+#         # DYNAMIC COLUMN NAMES: Identify the correct columns based on the land cover type
+#         d_double_prime_col = f"{cover} d'' (mm)"
+#         y0_col = f"{cover} y0"           # Removed the underscore
+#         b_col = f"{cover} b (cm-1)"      # Added the units to match the header exactly
+
+#         # IDENTIFY LIMITING LAYER: The layer with the tightest capillary constraint (smallest d'')
+#         min_d_double_prime = ext_params[d_double_prime_col].min()
+
+#         # Isolate the row in the parameters table corresponding to this limiting layer
+#         limiting_row = ext_params[
+#             ext_params[d_double_prime_col] == min_d_double_prime
+#         ].iloc[0]
+
+#         # Extract the specific parameters needed for Equation 17
+#         d_double_prime_mm = limiting_row[d_double_prime_col]
+#         y0 = limiting_row[y0_col]
+#         b = limiting_row[b_col]
+
+#         # APPLY EQUATION 17
+#         if wtd_mm <= d_double_prime_mm:
+#             # Phase 1: Water table is shallower than d''. Roots have full access to water.
+#             # GWET / PET = 1 -> GWET = PET
+#             return active_pet
+#         else:
+#             # Phase 2: Water table is deeper than d''. Roots rely on decaying capillary rise.
+#             # Equation uses 'b' which is in units of cm^-1 (per Table 3).
+#             # Therefore, we MUST convert the depth difference (d - d'') from mm to cm!
+#             depth_diff_cm = (wtd_mm - d_double_prime_mm) / 10.0
+
+#             # Calculate the ratio: y0 + e^(-b * (d - d''))
+#             ratio = y0 + np.exp(-b * depth_diff_cm)
+
+#             # Mathematical safeguard: y0 can be slightly negative (e.g., -0.012).
+#             # At extreme depths, the exponential term approaches 0, which could make the total ratio negative.
+#             # ET cannot be negative, so we floor the ratio at 0.0.
+#             ratio = max(0.0, ratio)
+
+#             # Final GWET is the calculated ratio multiplied by the active PET
+#             return active_pet * ratio
+
+
+#     # Apply the row-by-row function across the entire dataframe to generate the new ET column
+#     merged_df["ET_gw_mm"] = merged_df.apply(apply_shaw_equation, axis=1)
+
+#     # Explicitly label the method used for future tracking
+#     merged_df["method_id"] = "Shaw_Eq17"
+
+#     # Ensure structural columns exist even if they weren't in the original daily_df
+#     # This prevents KeyError during the final column selection
+#     for col in ["R_mm", "S_mm", "Sy_star", "meadow_id", "hydrogeo_zone"]:
+#         if col not in merged_df.columns:
+#             merged_df[col] = np.nan
+
+#     # Return the final organized dataframe, dropping any rows where ET could not be calculated
+#     return merged_df[
+#         [
+#             "date",
+#             "doy",
+#             "year",
+#             "well_id",
+#             "meadow_id",
+#             "hydrogeo_zone",
+#             "plant_type",
+#             "ET_gw_mm",
+#             "R_mm",
+#             "S_mm",
+#             "Sy_star",
+#             "method_id",
+#             "gw_00",
+#         ]
+#     ].dropna(subset=["ET_gw_mm"])
+
 
 def filter_ET_by_precip(et_df: pd.DataFrame, precip_df: pd.DataFrame, threshold_mm: float = 8.0, recovery_days: int = 3) -> pd.DataFrame:
     """
@@ -1582,10 +2184,6 @@ def plot_Storage_Recharge_bar(ET_df, method_id, year, save_dir=None):
         else:
             plt.show()
 
-def process_date_and_year(df, raw_date_col, year):
-        df_clean = df.copy()
-        df_clean['date_dt'] = pd.to_datetime(df_clean[raw_date_col])
-        return df_clean[df_clean['date_dt'].dt.year == year]
 
 def plot_ET_prop_bar(ET_df: pd.DataFrame, 
                      PET_well_df: pd.DataFrame, 
@@ -1648,7 +2246,7 @@ def plot_ET_prop_bar(ET_df: pd.DataFrame,
             ax1.bar(dates, s_bar_heights, width=1.0, color='teal', label='Storage')
             ax1.bar(dates, r_bar_heights, bottom=s_bar_heights, width=1.0, color='cornflowerblue', label='Recharge')
 
-        if 'PET_mm_day' in well_df.columns:
+        if 'PET_well_mm_day' in well_df.columns:
             pet_mm = well_df['PET_mm_day'] 
             ax1.plot(dates, pet_mm, color='crimson', linewidth=2, label='PET (mm)')
 
@@ -1974,250 +2572,6 @@ def plot_gw_ET_overlay(gw_df, et_df, year):
     
     return
 
-
-
-
-def prepare_merged_et_df(
-    df_input: pd.DataFrame,
-    pet_df: pd.DataFrame,
-    station_PET_df: pd.DataFrame = None,
-    df_well_logs: pd.DataFrame = None,
-    pet_col: str = "PET_mm_day",
-    year: int = 2025,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Helper function to perform shared data cleaning, filtering, PET merging, 
-    cover mapping, and well log depth conversions.
-    """
-    ##TODO ensure that all of the datetimes work out correctly and that the merge is correct.
-    # Retrieve 'plant_type' and other well categories using your utility function
-    df = well_utils.get_well_categories(df_input)
-
-    # Ensure the 'year' column is numeric so we can filter exactly for the target year
-    df["year"] = pd.to_numeric(df["year"], errors="coerce")
-    df_year = df[df["year"] == year].copy()
-
-    # Convert dates to standard pandas datetime objects to ensure accurate merging
-    df_year["date"] = pd.to_datetime(df_year["date"])
-    merged_df = get_PET(df_year, pet_df, station_PET_df, year)
-    # # Clean and standardize the primary PET dataframe dates
-    # pet_clean = pet_df.copy()
-    # pet_clean["Date"] = pd.to_datetime(pet_clean["Date"])
-
-    # If a station PET dataframe is provided, clean and standardize it too
-    # if station_PET_df is not None:
-    #     station_PET_clean = station_PET_df.copy()
-    #     station_PET_clean["Date"] = pd.to_datetime(
-    #         station_PET_clean["Date"]
-    #     )
-
-    #     # Filter the station PET data strictly for the requested year
-    #     station_PET_clean_year = station_PET_clean[
-    #         station_PET_clean["Date"].dt.year == year
-    #     ].copy()
-
-    #     # Rename the PET column here so it doesn't collide with the primary PET column during merge
-    #     station_PET_clean_year = station_PET_clean_year.rename(
-    #         columns={pet_col: "station_PET_mm_day"}
-    #     )
-
-    # # MERGE DATASETS
-    # # Left merge the primary PET data into the daily groundwater dataframe
-    # # Match on both 'date' and 'well_id' so each well gets its specific daily PET
-    # merged_df = df_year.merge(
-    #     pet_clean[["Date", "well_id", pet_col]],
-    #     left_on=["date", "well_id"],
-    #     right_on=["Date", "well_id"],
-    #     how="left",
-    # )
-
-    # # Left merge the station PET data (matches only by date, as station applies globally)
-    # if station_PET_df is not None:
-    #     merged_df = merged_df.merge(
-    #         station_PET_clean_year[["Date", "station_PET_mm_day"]],
-    #         left_on=["date"],
-    #         right_on=["Date"],
-    #         how="left",
-    #     )
-
-    # DEFINE LAND COVER & PREPARE SOIL LOGS
-    def map_to_cover(plant):
-        if plant in ["Sedge", "Mixed Herbaceous"]:
-            return "Grass"
-        elif plant in ["Willow", "Lodgepole Pine"]:
-            return "Forest"
-        # If the plant isn't explicitly defined above, crash and name the culprit
-        raise ValueError(f"DATA ERROR: Unrecognized plant type '{plant}' found in dataset. Cannot map to cover_type.")
-
-    merged_df["cover_type"] = merged_df["plant_type"].apply(map_to_cover)
-
-    # Prepare well logs: Ensure depths are in millimeters to match the water table depth (gw_00)
-    logs = df_well_logs.copy()
-    if "start_depth_mm" not in logs.columns:
-        logs["start_depth_mm"] = logs["start_depth_cm"] * 10.0
-        logs["stop_depth_mm"] = logs["stop_depth_cm"] * 10.0
-
-    return merged_df, logs
-
-
-def calculate_GWET_shaw(
-    daily_df: pd.DataFrame,
-    pet_df: pd.DataFrame,
-    df_well_logs: pd.DataFrame,
-    df_extinction: pd.DataFrame,
-    station_PET_df: pd.DataFrame = None,
-    pet_col: str = "PET_mm_day",
-    year: int = 2025,
-) -> pd.DataFrame:
-    """Calculates Groundwater Evapotranspiration (GWET) based on the Shah method
-
-    (Equation 17). This function evaluates the limiting soil layer in the
-    vadose zone and calculates ET directly from Potential Evapotranspiration
-    (PET). If specific well PET is missing, it falls back to station PET and
-    notifies the user.
-    """
-
-    # PREPARE AND FILTER DATA USING HELPER
-    merged_df, logs = prepare_merged_et_df(
-        df_input=daily_df,
-        pet_df=pet_df,
-        station_PET_df=station_PET_df,
-        df_well_logs=df_well_logs,
-        pet_col=pet_col,
-        year=year,
-    )
-
-
-    def apply_shaw_equation(row):
-        """Applies Equation 17 for a single day at a single well.
-
-        GWET/PET = 1 (for d <= d'') GWET/PET = y0 + exp(-b(d - d'')) (for d >
-        d'')
-        """
-        wtd_mm = row["gw_00"]
-        well = row["well_id"]
-        cover = row["cover_type"]
-        date_str = row["date"].strftime("%Y-%m-%d")
-
-        # Safely extract the fallback station PET, returning NaN if it doesn't exist
-        station_PET = (
-            row["station_PET_mm_day"]
-            if "station_PET_mm_day" in row
-            else np.nan
-        )
-
-        # Determine the active PET to use for the calculation
-        if pd.notna(row[pet_col]):
-            # Primary PET data is available
-            active_pet = row[pet_col]
-        elif pd.notna(station_PET):
-            # Primary is missing, use fallback and print a notification statement
-            active_pet = station_PET
-            print(
-                f"Notice: Missing specific PET for Well {well} on {date_str}. Substituted with Station PET ({active_pet:.3f} mm)."
-            )
-        else:
-            # No PET data available at all to drive ET, return NaN
-            return np.nan
-
-        # If water table depth is missing, we cannot calculate GWET
-        if pd.isna(wtd_mm):
-            return np.nan
-        try:
-            # ISOLATE VADOSE ZONE: Filter soil logs to only include layers ABOVE the current water table
-            vadose_zone = logs[
-                (logs["well_id"] == well) & (logs["start_depth_mm"] < wtd_mm)
-            ]
-            # Exclude Highly Organic ('HO') layers as they usually don't dictate the capillary block
-            vadose_mineral = vadose_zone[vadose_zone["soil_texture_code"] != "HO"]
-        except KeyError as missing_key:
-                raise ValueError(
-                    f"DATA ERROR: The data is missing for {well} on {date_str}. Please check the soil logs and ensure all required columns are present."
-                )
-
-        # Get the unique soil texture codes currently present in the vadose zone
-        textures = vadose_mineral["soil_texture_code"].unique()
-
-        # Lookup the extinction parameters (y0, b, d'') for these specific textures
-        ext_params = df_extinction[
-            df_extinction["Soil Texture Code"].isin(textures)
-        ]
-
-        # If no matching parameters are found in the lookup table, assume fully coupled
-        if ext_params.empty:
-            return active_pet
-
-        # DYNAMIC COLUMN NAMES: Identify the correct columns based on the land cover type
-        d_double_prime_col = f"{cover} d'' (mm)"
-        y0_col = f"{cover} y0"           # Removed the underscore
-        b_col = f"{cover} b (cm-1)"      # Added the units to match the header exactly
-
-        # IDENTIFY LIMITING LAYER: The layer with the tightest capillary constraint (smallest d'')
-        min_d_double_prime = ext_params[d_double_prime_col].min()
-
-        # Isolate the row in the parameters table corresponding to this limiting layer
-        limiting_row = ext_params[
-            ext_params[d_double_prime_col] == min_d_double_prime
-        ].iloc[0]
-
-        # Extract the specific parameters needed for Equation 17
-        d_double_prime_mm = limiting_row[d_double_prime_col]
-        y0 = limiting_row[y0_col]
-        b = limiting_row[b_col]
-
-        # APPLY EQUATION 17
-        if wtd_mm <= d_double_prime_mm:
-            # Phase 1: Water table is shallower than d''. Roots have full access to water.
-            # GWET / PET = 1 -> GWET = PET
-            return active_pet
-        else:
-            # Phase 2: Water table is deeper than d''. Roots rely on decaying capillary rise.
-            # Equation uses 'b' which is in units of cm^-1 (per Table 3).
-            # Therefore, we MUST convert the depth difference (d - d'') from mm to cm!
-            depth_diff_cm = (wtd_mm - d_double_prime_mm) / 10.0
-
-            # Calculate the ratio: y0 + e^(-b * (d - d''))
-            ratio = y0 + np.exp(-b * depth_diff_cm)
-
-            # Mathematical safeguard: y0 can be slightly negative (e.g., -0.012).
-            # At extreme depths, the exponential term approaches 0, which could make the total ratio negative.
-            # ET cannot be negative, so we floor the ratio at 0.0.
-            ratio = max(0.0, ratio)
-
-            # Final GWET is the calculated ratio multiplied by the active PET
-            return active_pet * ratio
-
-
-    # Apply the row-by-row function across the entire dataframe to generate the new ET column
-    merged_df["ET_gw_mm"] = merged_df.apply(apply_shaw_equation, axis=1)
-
-    # Explicitly label the method used for future tracking
-    merged_df["method_id"] = "Shaw_Eq17"
-
-    # Ensure structural columns exist even if they weren't in the original daily_df
-    # This prevents KeyError during the final column selection
-    for col in ["R_mm", "S_mm", "Sy_star", "meadow_id", "hydrogeo_zone"]:
-        if col not in merged_df.columns:
-            merged_df[col] = np.nan
-
-    # Return the final organized dataframe, dropping any rows where ET could not be calculated
-    return merged_df[
-        [
-            "date",
-            "doy",
-            "year",
-            "well_id",
-            "meadow_id",
-            "hydrogeo_zone",
-            "plant_type",
-            "ET_gw_mm",
-            "R_mm",
-            "S_mm",
-            "Sy_star",
-            "method_id",
-            "gw_00",
-        ]
-    ].dropna(subset=["ET_gw_mm"])
-
 def plot_cumulative_et_bar(df: pd.DataFrame, save_dir: str = None, et_col: str = "ET_gw_mm", date_col: str = "date", figsize: tuple = (8, 6)):
     """
     Calculates the daily mean ET for each category (averaging across wells), 
@@ -2408,240 +2762,137 @@ def plot_cumulative_et_box(df: pd.DataFrame, well_col: str = "well_id", save_dir
         else:
             plt.show()
 
-def calculate_vg_theta(h, theta_r, theta_s, alpha, n):
-    """
-    Calculates the volumetric water content (theta) at a specific suction head (h) 
-    using the Mualem-van Genuchten soil water retention model.
-    """
-    # If the soil is at or below the water table, it is fully saturated.
-    if h <= 0:
-        return theta_s
-        
-    # The m parameter is derived directly from n using the standard Mualem assumption.
-    m = 1.0 - (1.0 / n)
-    return theta_r + (theta_s - theta_r) / ((1.0 + (alpha * h)**n)**m)
+# def estimate_ET_White_VG_Smoothed(
+#     daily_df: pd.DataFrame, 
+#     soil_df: pd.DataFrame, 
+#     vg_df: pd.DataFrame, 
+#     pet_df: pd.DataFrame,
+#     station_PET_df: pd.DataFrame = None,
+#     year: int = 2025,
+#     smoothing_window: int = 2  
+# ) -> pd.DataFrame:
+#     """
+#     Calculates daily groundwater evapotranspiration (ET_g) using a modified White method.
+#     This dynamically calculates specific yield using van Genuchten parameters and a 
+#     kinematic drainage time correction to account for delayed yield in heavy soils.
+#     """
+    
+#     METHOD_ID = "White_VG"
+    
+#     df = daily_df.copy()
+#     df['date'] = pd.to_datetime(df['date'])
+#     df = df[df['date'].dt.year == year].copy()
+    
+#     df = df.sort_values(by=['well_id', 'date'])
+    
+#     # JN 11/26/26 redundant, already validated this data
+#     #df = update_wells(df)
+    
+#     soil_clean = soil_df.copy()
 
-def get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0):
-    """
-    Numerically integrates the soil column over a fixed control volume to calculate 
-    the effective specific yield (Sy) for a 1 cm water table drop. This applies a 
-    kinematic drainage correction to account for slow-draining soils based on their 
-    saturated hydraulic conductivity (Ks).
-    """
-    # A water table above the ground surface means open water, which has a specific yield of 0 for soil modeling purposes.
-    if wt_depth_cm <= 0:
-        return 0.0
+
+#     df['gw_00_smooth'] = df.groupby('well_id')['gw_00'].transform(
+#         lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
+#     )
+    
+#     # 2. OVERWRITE THE RAW DATA SO THE WHITE METHOD ONLY SEES THE CLEAN SIGNAL
+#     df['gw_00'] = df['gw_00_smooth']
+
+#     # 3.  CALCULATE RECHARGE
+#     df = calculate_storage_recharge(df)
+#     df = get_PET(df, pet_df, station_PET_df, year)
+
+#     # 4. Smooth the resulting daily components 
+#     df['R_mm_smooth'] = df.groupby('well_id')['R_mm'].transform(
+#         lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
+#     )
+#     df['S_mm_smooth'] = df.groupby('well_id')['S_mm'].transform(
+#         lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
+#     )
+
+#     vg_lookup = vg_df.set_index('soil_texture_code').to_dict(orient='index')
+    
+#     calculated_sy_list = []
+#     calculated_et_list = []      
+
+#     for _, row in df.iterrows():
+#         current_well = row['well_id']
         
-    # Capillary Check: Determine if a gravel or open hole layer breaks the capillary rise. 
-    # Any coarse layer completely above the water table will break the hydraulic connection.
-    gravel_above = well_horizons[
-        (well_horizons['stop_depth_cm'] < wt_depth_cm) & 
-        (well_horizons['soil_texture_code'].isin(['GR', 'HO']))
-    ]
-    
-    # Set the top boundary for integration. If a capillary break exists, we only integrate from the bottom of that break.
-    top_integration_boundary = gravel_above['stop_depth_cm'].max() if not gravel_above.empty else 0.0
-    
-    total_effective_sy = 0.0
-    
-    # Divide the soil column into 1 cm slices from the top integration boundary down to the newly dropped water table.
-    slices = np.arange(top_integration_boundary, wt_depth_cm + 1.0, 1.0)
-    
-    for z in slices:
-        # Identify which soil horizon the current 1 cm slice falls into.
-        layer = well_horizons[
-            (well_horizons['start_depth_cm'] <= z) & 
-            (well_horizons['stop_depth_cm'] > z)
-        ]
-        if layer.empty:
-            continue
+#         # Skip calculations if the smoothed groundwater data is missing for the day.
+#         if 'gw_00_smooth' not in row or pd.isna(row['gw_00_smooth']):
+#             calculated_sy_list.append(np.nan)
+#             calculated_et_list.append(np.nan)
+#             continue
             
-        texture_code = str(layer.iloc[0]['soil_texture_code']).strip()
+#         wt_depth_cm = row['gw_00_smooth'] / 10.0
         
-        if texture_code in ['GR']:
-            # Only the 1 cm slice directly at the water table actually drains.
-            # All gravel slices above it are already dry and contribute 0.0.
-            if z >= wt_depth_cm:
-                total_effective_sy += 0.20
-            continue
-        
-        if texture_code in ['HO']:
-            if z >= wt_depth_cm:
-                total_effective_sy += 0.15
-            continue
+#         # Determine the most localized Potential Evapotranspiration (PET) value available.
+#         pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
+#         station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
+#         active_pet = pet_val if pd.notna(pet_val) else station_pet_val
 
-        # Ensure the soil texture exists in the van Genuchten lookup table to avoid silent failures.
-        if texture_code not in vg_lookup:
-            raise KeyError(f"DATA ERROR: Soil code '{texture_code}' not in lookup.")
+#         # If the water table is at or above the ground surface, bypass the soil mechanics and set ET directly to PET.
+#         if wt_depth_cm <= 0.0:
+#             calculated_sy_list.append(0.0)
+#             calculated_et_list.append(active_pet if pd.notna(active_pet) else 0.0)
+#             continue
             
-        params = vg_lookup[texture_code]
+#         well_horizons = soil_clean[soil_clean['well_id'] == current_well].copy()
         
-        # Calculate the suction head and resulting moisture content before the 1 cm water table drop.
-        h_current = wt_depth_cm - z 
-        theta_current = calculate_vg_theta(
-            h_current, params['theta_r'], params['theta_s'], params['alpha'], params['n']
-        )
-        
-        # Calculate the suction head and resulting moisture content after the 1 cm water table drop.
-        h_dropped = (wt_depth_cm + 1.0) - z
-        theta_dropped = calculate_vg_theta(
-            h_dropped, params['theta_r'], params['theta_s'], params['alpha'], params['n']
-        )
-        
-        # The theoretical maximum specific yield if the soil is given infinite time to drain completely.
-        sy_ultimate = max(0.0, theta_current - theta_dropped)
-        
-        # Ensure saturated hydraulic conductivity (Ks) exists to scale the drainage time.
-        if 'Ks' not in params or pd.isna(params['Ks']):
-            raise KeyError(f"DATA ERROR: 'Ks' (Conductivity) is missing for soil texture '{texture_code}' in van_genuchten_lookup.")
-        ks_cm_day = params['Ks']
-        
-        if ks_cm_day > 0 and sy_ultimate > 0:
-            # Calculate the characteristic drainage time for this specific 1 cm slice of soil.
-            t_c = (sy_ultimate * 1.0) / ks_cm_day 
-            
-            # Scale the ultimate specific yield based on how much water can physically drain within the 24-hour observation window.
-            sy_effective = sy_ultimate * (1.0 - np.exp(-observation_time_days / t_c))
-        else:
-            sy_effective = 0.0
-            
-        total_effective_sy += sy_effective
-        
-    # Ensure the final composite Sy remains bounded between physically possible limits (0 to 1).
-    return max(0.0, min(total_effective_sy, 1.0))
+#         # Skip if no soil profile data is available for this well.
+#         if well_horizons.empty:
+#             calculated_sy_list.append(np.nan)
+#             calculated_et_list.append(np.nan)
+#             continue
 
-def estimate_ET_White_VG_Smoothed(
-    daily_df: pd.DataFrame, 
-    soil_df: pd.DataFrame, 
-    vg_df: pd.DataFrame, 
-    pet_df: pd.DataFrame,
-    station_PET_df: pd.DataFrame = None,
-    year: int = 2025,
-    smoothing_window: int = 2  
-) -> pd.DataFrame:
-    """
-    Calculates daily groundwater evapotranspiration (ET_g) using a modified White method.
-    This dynamically calculates specific yield using van Genuchten parameters and a 
-    kinematic drainage time correction to account for delayed yield in heavy soils.
-    """
+#         active_horizon = well_horizons[
+#             (well_horizons['start_depth_cm'] <= wt_depth_cm) & 
+#             (well_horizons['stop_depth_cm'] > wt_depth_cm)
+#         ]
+        
+#         # Skip if the water table sits outside the defined soil profile depths.
+#         if active_horizon.empty:
+#             calculated_sy_list.append(np.nan)
+#             calculated_et_list.append(np.nan)
+#             continue
+
+#         # Calculate the dynamically scaled specific yield based on soil texture and drainage time.
+#         layer_sy = get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0)
+        
+#         # Convert the observed storage and recharge signals into physical water depth using the calculated specific yield.
+#         raw_daily_et = layer_sy * (row["R_mm_smooth"] + row["S_mm_smooth"])
+        
+#         # Prevent ET from dropping below zero due to noise or sudden positive storage fluctuations.
+#         # daily_et = max(0.0, raw_daily_et)
+        
+#         # # Cap the calculated evapotranspiration so it does not exceed the maximum atmospheric demand (PET).
+#         # if pd.notna(active_pet):
+#         #     daily_et = min(daily_et, active_pet)
+
+#         calculated_sy_list.append(layer_sy)
+#         calculated_et_list.append(raw_daily_et)
+
+#     df['Sy_star'] = calculated_sy_list 
+#     df['ET_gw_mm'] = calculated_et_list
+#     df['method_id'] = METHOD_ID
     
-    METHOD_ID = "White_VG"
-    
-    df = daily_df.copy()
-    df['date'] = pd.to_datetime(df['date'])
-    df = df[df['date'].dt.year == year].copy()
-    
-    df = df.sort_values(by=['well_id', 'date'])
-    
-    # JN 11/26/26 redundant, already validated this data
-    #df = update_wells(df)
-    
-    soil_clean = soil_df.copy()
+#     return df[
+#         [
+#             "date",
+#             "doy",
+#             "year",
+#             "well_id",
+#             "ET_gw_mm",
+#             "R_mm",
+#             "S_mm",
+#             "Sy_star",
+#             "method_id",
+#             "gw_00"
+#         ]
+#     ]
 
-
-    df['gw_00_smooth'] = df.groupby('well_id')['gw_00'].transform(
-        lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-    )
-    
-    # 2. OVERWRITE THE RAW DATA SO THE WHITE METHOD ONLY SEES THE CLEAN SIGNAL
-    df['gw_00'] = df['gw_00_smooth']
-
-    # 3.  CALCULATE RECHARGE
-    df = calculate_storage_recharge(df)
-    df = get_PET(df, pet_df, station_PET_df, year)
-
-    # 4. Smooth the resulting daily components 
-    df['R_mm_smooth'] = df.groupby('well_id')['R_mm'].transform(
-        lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-    )
-    df['S_mm_smooth'] = df.groupby('well_id')['S_mm'].transform(
-        lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-    )
-
-    vg_lookup = vg_df.set_index('soil_texture_code').to_dict(orient='index')
-    
-    calculated_sy_list = []
-    calculated_et_list = []      
-
-    for _, row in df.iterrows():
-        current_well = row['well_id']
-        
-        # Skip calculations if the smoothed groundwater data is missing for the day.
-        if 'gw_00_smooth' not in row or pd.isna(row['gw_00_smooth']):
-            calculated_sy_list.append(np.nan)
-            calculated_et_list.append(np.nan)
-            continue
-            
-        wt_depth_cm = row['gw_00_smooth'] / 10.0
-        
-        # Determine the most localized Potential Evapotranspiration (PET) value available.
-        pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
-        station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
-        active_pet = pet_val if pd.notna(pet_val) else station_pet_val
-
-        # If the water table is at or above the ground surface, bypass the soil mechanics and set ET directly to PET.
-        if wt_depth_cm <= 0.0:
-            calculated_sy_list.append(0.0)
-            calculated_et_list.append(active_pet if pd.notna(active_pet) else 0.0)
-            continue
-            
-        well_horizons = soil_clean[soil_clean['well_id'] == current_well].copy()
-        
-        # Skip if no soil profile data is available for this well.
-        if well_horizons.empty:
-            calculated_sy_list.append(np.nan)
-            calculated_et_list.append(np.nan)
-            continue
-
-        active_horizon = well_horizons[
-            (well_horizons['start_depth_cm'] <= wt_depth_cm) & 
-            (well_horizons['stop_depth_cm'] > wt_depth_cm)
-        ]
-        
-        # Skip if the water table sits outside the defined soil profile depths.
-        if active_horizon.empty:
-            calculated_sy_list.append(np.nan)
-            calculated_et_list.append(np.nan)
-            continue
-
-        # Calculate the dynamically scaled specific yield based on soil texture and drainage time.
-        layer_sy = get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0)
-        
-        # Convert the observed storage and recharge signals into physical water depth using the calculated specific yield.
-        raw_daily_et = layer_sy * (row["R_mm_smooth"] + row["S_mm_smooth"])
-        
-        # Prevent ET from dropping below zero due to noise or sudden positive storage fluctuations.
-        # daily_et = max(0.0, raw_daily_et)
-        
-        # # Cap the calculated evapotranspiration so it does not exceed the maximum atmospheric demand (PET).
-        # if pd.notna(active_pet):
-        #     daily_et = min(daily_et, active_pet)
-
-        calculated_sy_list.append(layer_sy)
-        calculated_et_list.append(raw_daily_et)
-
-    df['Sy_star'] = calculated_sy_list 
-    df['ET_gw_mm'] = calculated_et_list
-    df['method_id'] = METHOD_ID
-    
-    return df[
-        [
-            "date",
-            "doy",
-            "year",
-            "well_id",
-            "ET_gw_mm",
-            "R_mm",
-            "S_mm",
-            "Sy_star",
-            "method_id",
-            "gw_00"
-        ]
-    ]
 def plot_ET_methods_side_by_side(
     compiled_ET_df: pd.DataFrame, 
-    PET_well_df: pd.DataFrame, 
-    pet_station_df: pd.DataFrame, 
     gw_df: pd.DataFrame, 
     year: int, 
     soil_df: pd.DataFrame = None,
@@ -2661,8 +2912,10 @@ def plot_ET_methods_side_by_side(
     # Filter by year and calculate proportions
     ET_df = process_date_and_year(compiled_ET_df.copy(), 'date', year)
     gw_df = process_date_and_year(gw_df, 'datetime', year)
-    PET_well_df = process_date_and_year(PET_well_df, 'Date', year)
-    pet_station_df = process_date_and_year(pet_station_df, 'Date', year)
+    
+    # JN 12/15/26 PET now in ET_df
+    #PET_well_df = process_date_and_year(PET_well_df, 'Date', year)
+    #pet_station_df = process_date_and_year(pet_station_df, 'Date', year)
     
     if weather_df is not None and not weather_df.empty:
         weather_df = process_date_and_year(weather_df, 'date', year)
@@ -2671,13 +2924,13 @@ def plot_ET_methods_side_by_side(
     ET_df['R_mm_proportion'] = ET_df['Sy_star'] * ET_df['R_mm']
 
     # Merge external variables
-    ET_df = ET_df.merge(PET_well_df, how='left', on=['well_id', 'date_dt'])
+    #ET_df = ET_df.merge(PET_well_df, how='left', on=['well_id', 'date_dt'])
     
     if weather_df is not None and not weather_df.empty:
         ET_df = ET_df.merge(weather_df, how='left', on='date_dt')
         
-    station_subset = pet_station_df[['date_dt', 'PET_mm_day']].rename(columns={'PET_mm_day': 'PET_station_mm_day'})
-    ET_df = ET_df.merge(station_subset, how='left', on='date_dt')
+    # station_subset = pet_station_df[['date_dt', 'PET_mm_day']].rename(columns={'PET_mm_day': 'station_PET_mm_day'})
+    # ET_df = ET_df.merge(station_subset, how='left', on='date_dt')
 
     # ---- PREPARE PRECIPITATION EXCLUSION MASK ----
     precip_excluded_dates = set()
@@ -2782,11 +3035,11 @@ def plot_ET_methods_side_by_side(
                 ax.bar(dates, r_bar_heights, bottom=s_bar_heights, width=0.85, color='cornflowerblue', label='Recharge', zorder=2)
 
             # 3. Plot PET Lines
-            if 'PET_mm_day' in method_df.columns:
-                ax.plot(dates, method_df['PET_mm_day'], color='crimson', linewidth=1.8, label='PET (mm)', zorder=3)
+            if 'PET_well_mm_day' in method_df.columns:
+                ax.plot(dates, method_df['PET_well_mm_day'], color='crimson', linewidth=1.8, label='PET at well (mm)', zorder=3)
 
             if 'PET_station_mm_day' in method_df.columns:
-                ax.plot(dates, method_df['PET_station_mm_day'], color='darkred', linestyle=':', linewidth=1.8, label='Station PET', zorder=3)   
+                ax.plot(dates, method_df['PET_station_mm_day'], color='darkred', linestyle=':', linewidth=1.8, label='PET at field station (mm)', zorder=3)   
 
             ax.axhline(0, color='black', linewidth=0.6, zorder=1)
             ax.set_title(method_id, fontsize=11, fontweight='bold', loc='left')
@@ -2833,21 +3086,21 @@ def plot_ET_methods_side_by_side(
                             x_pos = 0.01  
                         
                         ax_gw.axhline(
-                            depth_m, color='red', linestyle='--', linewidth=1.0, zorder=3,
+                            depth_m, color='darkred', linestyle='--', linewidth=0.7, zorder=3,
                             label='Soil Horizon Boundary' if not horizon_labeled else ""
                         )
                         horizon_labeled = True
                         
                         ax_gw.text(x_pos, depth_m, texture, 
                                    transform=ax_gw.get_yaxis_transform(), 
-                                   color='red', fontsize=8, fontweight='bold', 
+                                   color='darkred', fontsize=8, fontweight='bold', 
                                    va='bottom', ha='left', zorder=4)
                         last_depth = depth_m  
 
             # Also plot max well depth / dry threshold line if available
             if well_id in max_depths_dict:
                 dry_m = (max_depths_dict[well_id] - well_depth_buffer_mm) / 1000.0
-                ax_gw.axhline(dry_m, color='darkorange', linestyle='-.', linewidth=1.1, zorder=3, label='Dry Well Threshold')
+                ax_gw.axhline(dry_m, color='orange', linestyle='-.', linewidth=1.2, zorder=3, label='Dry Well Threshold')
 
         if not ax_gw.yaxis_inverted():
             ax_gw.invert_yaxis()
@@ -2883,8 +3136,6 @@ def plot_ET_methods_side_by_side(
 
 def plot_K_methods_side_by_side(
     compiled_ET_df: pd.DataFrame,
-    PET_well_df: pd.DataFrame,
-    pet_station_df: pd.DataFrame,
     gw_df: pd.DataFrame,
     year: int,
     soil_df: pd.DataFrame = None,
@@ -2904,24 +3155,25 @@ def plot_K_methods_side_by_side(
     # Filter by year
     ET_df = process_date_and_year(compiled_ET_df.copy(), 'date', year)
     gw_df = process_date_and_year(gw_df, 'datetime', year)
-    PET_well_df = process_date_and_year(PET_well_df, 'Date', year)
-    pet_station_df = process_date_and_year(pet_station_df, 'Date', year)
+    # JN 12/15/26 PET now in ET_df
+    # PET_well_df = process_date_and_year(PET_well_df, 'Date', year)
+    # pet_station_df = process_date_and_year(pet_station_df, 'Date', year)
 
     # Merge well-specific PET and station PET (if not already in ET_df)
-    if 'PET_mm_day' not in ET_df.columns:
-        ET_df = ET_df.merge(
-            PET_well_df[['well_id', 'date_dt', 'PET_mm_day']],
-            how='left',
-            on=['well_id', 'date_dt']
-        )
+    # if 'PET_mm_day' not in ET_df.columns:
+    #     ET_df = ET_df.merge(
+    #         PET_well_df[['well_id', 'date_dt', 'PET_mm_day']],
+    #         how='left',
+    #         on=['well_id', 'date_dt']
+    #     )
 
-    station_subset = pet_station_df[['date_dt', 'PET_mm_day']].rename(
-        columns={'PET_mm_day': 'PET_station_mm_day'}
-    )
-    ET_df = ET_df.merge(station_subset, how='left', on='date_dt')
+    # station_subset = pet_station_df[['date_dt', 'PET_mm_day']].rename(
+    #     columns={'PET_mm_day': 'PET_station_mm_day'}
+    # )
+    # ET_df = ET_df.merge(station_subset, how='left', on='date_dt')
 
     # Use well PET where available, otherwise fall back to station PET
-    ET_df['active_PET'] = ET_df['PET_mm_day'].fillna(ET_df['PET_station_mm_day'])
+    ET_df['active_PET'] = ET_df['PET_well_mm_day'].fillna(ET_df['PET_station_mm_day'])
 
     # Calculate K = ET / PET (avoid division by zero)
     ET_df['K'] = np.where(
@@ -2983,7 +3235,7 @@ def plot_K_methods_side_by_side(
         if total_rows == 1:
             axes = [axes]
 
-        fig.suptitle(f'K = ET / PET - {well_id} ({year})', fontsize=14, fontweight='bold', y=0.98)
+        fig.suptitle(f'K = ET / PET for {well_id} ({year})', fontsize=14, fontweight='bold', y=0.98)
 
         # ---- TOP N ROWS: K = ET / PET ----
         for i, method_id in enumerate(methods):
@@ -3077,7 +3329,7 @@ def plot_K_methods_side_by_side(
                             x_pos = 0.01
 
                         ax_gw.axhline(
-                            depth_m, color='red', linestyle='--', linewidth=1.0, zorder=3,
+                            depth_m, color='red', linestyle='--', linewidth=0.8, zorder=3,
                             label='Soil Horizon Boundary' if not horizon_labeled else ""
                         )
                         horizon_labeled = True
@@ -3136,8 +3388,8 @@ def main():
     precip_df = load_precip_for_years(weather_subdaily_filepath, 2025)
     daily_precip_df = daily_cumulative_precip(precip_df)
     
-    PET_df = pd.read_csv(pet_well_data_filepath)
-    pet_station_df = pd.read_csv(pet_station_data_filepath)
+    PET_well_df = pd.read_csv(pet_well_data_filepath)
+    PET_station_df = pd.read_csv(pet_station_data_filepath)
     
     duke_df = pd.read_csv(duke_lookup_filepath)
     van_genuchten_df = pd.read_csv(vangen_lookup_filepath)
@@ -3147,9 +3399,16 @@ def main():
     df_soil_log = pd.read_csv(soil_data_filepath)    
     
     # -- 2. PRE-PROCESSING --
-    calculated_sy_df = average_sy(df_soil_sy, df_soil_log)
     daily_gw_df = get_daily_gw_levels(subdaily_gw_df)
     print("Groundwater daily levels pre-processed.")
+
+    # Add PET once for all methods
+    daily_gw_df = add_PET_to_gw(
+        daily_gw=daily_gw_df,
+        well_pet=PET_well_df,
+        station_pet=PET_station_df,
+        pet_col=PET_COL,
+    )
 
     # -- 3. CALCULATE ET VIA ALL METHODS --
     print("Calculating ET via White (Constant Sy)...")
@@ -3157,17 +3416,18 @@ def main():
     # TODO: Why return ET for 25 well_ids vs et_wavg has 24 vs Duke only 17?
     
     print("Calculating ET via White (Weighted Avg Sy)...")
+    calculated_sy_df = average_sy(df_soil_sy, df_soil_log)
     et_wavg = estimate_ET_White_wavg_Sy(daily_gw_df, calculated_sy_df)
     
     print("Calculating ET via White (Duke Sy)...")
-    et_duke = estimate_ET_White_Duke_Sy(daily_gw_df, df_soil_log, duke_df, PET_df, pet_station_df, 2025)
+    et_duke = estimate_ET_White_Duke_Sy(daily_gw_df, df_soil_log, duke_df, 2025)
     
     print("Calculating ET via White (Van Genuchten)...")
     #et_vg = estimate_ET_White_VG_Smoothed(daily_gw_df, df_soil_log, van_genuchten_df, PET_df, pet_station_df, 2025)
-    et_vg = estimate_ET_White_VG(daily_gw_df, df_soil_log, van_genuchten_df, PET_df, pet_station_df, 2025)
+    et_vg = estimate_ET_White_VG(daily_gw_df, df_soil_log, van_genuchten_df, 2025)
 
     print("Calculating ET via Shaw (Eq 17)...")
-    et_shaw = estimate_ET_Shaw(daily_gw_df, PET_df, df_soil_log, df_extinction, pet_station_df, pet_col="PET_mm_day", year=2025)
+    et_shaw = estimate_ET_Shaw(daily_gw_df, df_soil_log, df_extinction, year=2025)
     
     # -- 4. COMPILE ET RESULTS --
     print("Compiling all ET results...")
@@ -3181,29 +3441,37 @@ def main():
     final_ET_df = filter_ET_by_well_depth(
         ET_no_rain, daily_gw_df, df_soil_log, buffer_mm=WELL_DEPTH_BUFFER_mm)
     
+    
+    # Add PET back into final dataframe
+    pet_for_results = daily_gw_df[
+        ["date", "well_id", "PET_well_mm_day", "PET_station_mm_day", 
+         "PET_method"]].copy()
+    
+    final_ET_df = final_ET_df.merge(
+        pet_for_results,
+        on=["date", "well_id"],
+        how="left",
+        validate="many_to_one",
+    )
+    
     print(f"Final Data Date Range: {final_ET_df['date'].min()} to {final_ET_df['date'].max()}")
 
-    # -- 6. SAVE COMPILED DATA TO CSV --
-    target_columns = ['well_id', 'date', 'doy', 'year', 'method_id', 'ET_gw_mm', 'R_mm', 'S_mm', 'Sy_star']
+    # -- SAVE COMPILED ET CALCS TO CSV --
+    target_columns = ['well_id', 'date', 'doy', 'year', 'method_id', 
+                      'ET_gw_mm', 'R_mm', 'S_mm', 'Sy_star',
+                      "PET_well_mm_day", "PET_station_mm_day", "PET_method"]
     existing_cols = [c for c in target_columns if c in final_ET_df.columns]
     
     csv_out_path = et_data_dir / 'Compiled_ET_estimates.csv'
     final_ET_df[existing_cols].to_csv(csv_out_path, index=False)
     print(f"Saved compiled ET results to: {csv_out_path}")
-    
-    # -- 8. PLOT SIDE-BY-SIDE K (ET/PET) COMPARISON FROM SAVED CSV --
-    print("Generating K = ET/PET side-by-side comparison plots...")
-    # JN 11/16/26 No need to read from csv; use final_ET_df
-    #compiled_from_csv = pd.read_csv(csv_out_path)
 
-    # -- 7. PLOT SIDE-BY-SIDE METHOD COMPARISON --
+    # -- PLOT SIDE-BY-SIDE METHOD COMPARISON --
     print("Generating ET side-by-side proportional bar plots...")
     plot_dir = save_plots_dir / "Method_Comparisons"
     
     plot_ET_methods_side_by_side(
-            compiled_ET_df=final_ET_df, 
-            PET_well_df=PET_df, 
-            pet_station_df=pet_station_df, 
+            compiled_ET_df=final_ET_df,  
             gw_df=subdaily_gw_df, 
             year=2025, 
             soil_df=df_soil_log,
@@ -3216,8 +3484,6 @@ def main():
         
     plot_K_methods_side_by_side(
             compiled_ET_df=final_ET_df,
-            PET_well_df=PET_df,
-            pet_station_df=pet_station_df,
             gw_df=subdaily_gw_df,
             year=2025,
             soil_df=df_soil_log,
@@ -3228,7 +3494,41 @@ def main():
             well_depth_buffer_mm=WELL_DEPTH_BUFFER_mm
         )
     
-    print("COMPLETE!!")
+    # -- REPORT ET and Sy Stats for each method --
+    print("\nET and Sy statistics by method")
+    if final_ET_df.empty:
+        print("No results available after filtering.")
+    else:
+        stats_df = final_ET_df.copy()
+    
+        # Handle methods without Sy estimates, or non-numeric values.
+        for col in ["ET_gw_mm", "Sy_star"]:
+            if col not in stats_df.columns:
+                stats_df[col] = float("nan")
+    
+            stats_df[col] = pd.to_numeric(stats_df[col], errors="coerce")
+    
+            # Exclude infinite values from descriptive statistics.
+            stats_df[col] = stats_df[col].replace(
+                [float("inf"), float("-inf")], float("nan")
+            )
+    
+        for method, group in stats_df.groupby("method_id", dropna=False):
+            print(f"\n--- {method} ---")
+            print(
+                f"Rows: {len(group):,} | "
+                f"Wells: {group['well_id'].nunique():,} | "
+                f"Dates: {group['date'].nunique():,}"
+            )
+            print(
+                f"Missing/invalid ET: {group['ET_gw_mm'].isna().sum():,} | "
+                f"Missing/invalid Sy: {group['Sy_star'].isna().sum():,}"
+            )
+    
+            stats = group[["ET_gw_mm", "Sy_star"]].describe().T
+            print(stats.to_string(float_format=lambda x: f"{x:.3f}"))
+    
+    print("\nCOMPLETE!!")
 
 if __name__ == "__main__":
     main()
