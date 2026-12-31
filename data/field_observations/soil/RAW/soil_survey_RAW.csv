@@ -1,6 +1,6 @@
 ﻿#,well_id,date,source,start depth (cm),stop depth (cm),start depth (in),stop depth (in),horizon,organic matter,soil texture,water content,(qty/size) roots,color,redox,notes
 1,EER-1,5/30/18,black spiral,0,10,,,,,HO,moist,C/F-M,dark brown,,"crumbly; originally clay, HO but because top layer and color, changed to HO for consistent Sy calcs"
-,EER-1,5/30/18,black spiral,20,41,,,,,"clay, HO",moist,"C/VF, F/F-M",dark brown,,"slick, smooth"
+,EER-1,5/30/18,black spiral,10,41,,,,,"clay, HO",moist,"C/VF, F/F-M",dark brown,,"slick, smooth"
 ,EER-1,5/30/18,black spiral,41,51,,,,,"clay, GS, MK",saturated,"M/M, C/VF-F",dark brown,,
 ,EER-1,5/30/18,black spiral,51,61,,,,,"sandy clay, GR",saturated,C/VF-M,dark brown,,rounded GR
 ,EER-1,5/30/18,black spiral,61,73,,,,,"sandy clay, F-MGR",saturated,C/M,dark brown,,rounded F-M GR
@@ -35,16 +35,20 @@
 ,EET-1,5/31/18,black spiral,,,35,37.5,,fibrous,sandy clay loam,,,brown-tan, mottled,decomposing gravel
 ,EET-1,5/31/18,black spiral,,,37.5,39,,fibrous,sandy clay loam,,C/VF,brown-tan," mottled, colorful",
 ,,,,,,,,,,,,,,,
-6,EWT-1,5/31/18,black spiral p8,,,0,2,,"grassy, fibrous roots",HOF,moist,M/VF-F,dark brown,,"GS, no mineral sediment"
-,EWT-1,5/31/18,black spiral p8,,,2,4,,,"clay, HO",moist,M/VF-F,dark brown,,crumbly
-,EWT-1,5/31/18,black spiral p8,,,4,12,,,"clay, HO, GR",moist,"M/F, F/C",dark brown,,"subangular GR, 6-12 mm"
-,EWT-1,5/31/18,black spiral p8,,,12,18,,,"clay loam, GR",saturated,"M/F, C/VF","brown, reddish",,"gritty, subangular gravel, 6-20 mm"
-,EWT-1,5/31/18,black spiral p8,,,18,27.5,,,"sandy clay, GR",saturated,F/F,"brown, reddish",,"subangular gravel, 6-30 mm"
-,EWT-1,5/31/18,black spiral p8,,,27.5,31.5,,,"clay loam, GR",saturated,"C/M, F/C",brown,,
-,EWT-1,5/31/18,black spiral p8,,,31.5,33,,,clay,saturated,F/F,brown,,
-,EWT-1,5/31/18,black spiral p8,,,33,36,,,clay,saturated,F/VF,light brown,,"some grit, red-orange oxide"
-,EWT-1,5/31/18,black spiral p8,,,36,38.5,,,clay loam,saturated,F/F,light brown,mottled,"white-red mottling, red-orange oxide"
-,EWT-1,5/31/18,black spiral p8,,,38.5,43,,,clay loam,saturated,,light brown,,"backfill with sand to 39"" depth"
+6,EWT-1,5/31/18,black spiral p8,0,5.08,0,2,,"grassy, fibrous roots",HOF,moist,M/VF-F,dark brown,,"GS, no mineral sediment"
+,EWT-1,5/31/18,black spiral p8,5.08,10.16,2,4,,,"clay, HO",moist,M/VF-F,dark brown,,crumbly
+,EWT-1,5/31/18,black spiral p8,10.16,30.48,4,12,,,"clay, HO, GR",moist,"M/F, F/C",dark brown,,"subangular GR, 6-12 mm"
+,EWT-1,5/31/18,black spiral p8,30.48,45.72,12,18,,,"clay loam, GR",saturated,"M/F, C/VF","brown, reddish",,"gritty, subangular gravel, 6-20 mm"
+,EWT-1,5/31/18,black spiral p8,45.72,69.85,18,27.5,,,"sandy clay, GR",saturated,F/F,"brown, reddish",,"subangular gravel, 6-30 mm"
+,EWT-1,5/31/18,black spiral p8,69.85,80.01,27.5,31.5,,,"clay loam, GR",saturated,"C/M, F/C",brown,,
+,EWT-1,5/31/18,black spiral p8,80.01,83.82,31.5,33,,,clay,saturated,F/F,brown,,
+,EWT-1,5/31/18,black spiral p8,83.82,91.44,33,36,,,clay,saturated,F/VF,light brown,,"some grit, red-orange oxide"
+,EWT-1,5/31/18,black spiral p8,91.44,97.79,36,38.5,,,clay loam,saturated,F/F,light brown,mottled,"white-red mottling, red-orange oxide"
+,EWT-1,5/31/18,black spiral p8,97.79,109.22,38.5,43,,,clay loam,saturated,,light brown,,"backfill with sand to 39"" depth"
+27,EWT-1,7/15/21,yellow V1 p77,109.22,120,,,,,sandy clay,moist,F/VF-F,"10 YR, 5/4",orange mottled,"coarse sand, mottled"
+,EWT-1,7/15/21,yellow V1 p77,120,148,,,,,sandy clay,moist,F/VF,"10 YR, 5/4",orange mottled,"finer sand, mottled"
+,EWT-1,7/15/21,yellow V1 p77,148,151,,,,,sandy clay,saturated,F/VF,"10 YR, 5/3",,
+,EWT-1,7/15/21,yellow V1 p77,151,152,,,,,GR,,,,,"hit rock, could not auger beyond it"
 ,,,,,,,,,,,,,,,
 7,East-AT-1,5/31/18,black spiral p8,,,0,4,,,"silty clay, VGR",dry,M/F,light brown,,"angular gravel distributed over surface, crumbly texture"
 ,East-AT-1,5/31/18,black spiral p8,,,4,7,,,"silty clay, GR",dry,F/F,"light brown, reddish",,few subangular gravels
@@ -59,14 +63,15 @@
 ,KER-1,6/18/18,black spiral p14,,,28,32,,fibers midway,"sandy loam, GR",saturated,"C/F, C/C",brown gray,,"roots especialy midway; pebbles to 22 mm, rounded"
 ,KER-1,6/18/18,black spiral p14,,,32,33,,,GR,saturated,"C/C, C/F-M/VF",brown gray,,"bottom of hole, pebbles and gravel"
 ,,,,,,,,,,,,,,,
-9,KWT-1,6/20/18,black spiral p14,0,13,0,5,Oi,fibrous,HOF,moist,M/C-F,dark brown,,"humic; originally clay, HO but because top layer and color, changed to HO for consistent Sy calcs"
-,KWT-1,6/20/18,black spiral p14,13,19,5,7.5,,,clay,,,,,"XST, extracted big rock"
-,KWT-1,6/20/18,black spiral p14,19,30,7.5,12,,,clay,moist,"M/C-VC, C/F",dark brown,,
-,KWT-1,6/20/18,black spiral p14,30,44,12,17.5,,,silty clay,wet,"C/C, F/F",brown,,
-,KWT-1,6/20/18,black spiral p14,44,71,17.5,28,,,sandy clay loam,wet-saturated,F/F-VF,tan brown,,"mottled at bottom, decomposed pebbles"
-,KWT-1,6/20/18,black spiral p14,71,91,28,36,,,"sandy clay loam, VGR",saturated,"F/C, F/F",tan pink,,decomposed rock was pink; pebbles to 30 mm
-,KWT-1,6/20/18,black spiral p14,91,104,36,41,,,"sandy clay loam, VGR",saturated,F/F-VF,"tan, mottled",,"decomposed rock was red,orange and gray"
-,"KWT-1, orig",6/20/18,black spiral p14,91,104,36,41,,,GR,saturated,F/F-VF,"tan, mottled",,"decomposed rock was red,orange and gray"
+9,KWT-1,6/20/18,black spiral p14,0,6,,,Oi,fibrous,HOF,moist,M/C-F,dark brown,,"humic; originally clay, HO but because top layer and color, changed to HO for consistent Sy calcs"
+,KWT-1,6/20/18,black spiral p14,6,13,,,,,HO,moist,,dark brown,,
+,KWT-1,6/20/18,black spiral p14,13,19,,,,,clay,,,,,"XST, extracted big rock"
+,KWT-1,6/20/18,black spiral p14,19,30,,,,,clay,moist,"M/C-VC, C/F",dark brown,,
+,KWT-1,6/20/18,black spiral p14,30,44,,,,,silty clay,wet,"C/C, F/F",brown,,
+,KWT-1,6/20/18,black spiral p14,44,71,,,,,sandy clay loam,wet-saturated,F/F-VF,tan brown,,"mottled at bottom, decomposed pebbles"
+,KWT-1,6/20/18,black spiral p14,71,91,,,,,"sandy clay loam, VGR",saturated,"F/C, F/F",tan pink,,decomposed rock was pink; pebbles to 30 mm
+,KWT-1,6/20/18,black spiral p14,91,104,,,,,"sandy clay loam, VGR",saturated,F/F-VF,"tan, mottled",,"decomposed rock was red,orange and gray"
+,"KWT-1, orig",6/20/18,black spiral p14,91,104,,,,,GR,saturated,F/F-VF,"tan, mottled",,"decomposed rock was red,orange and gray"
 ,"KWT-1, skip",6/29/21,yellow p55,78,98,,,,,loamy sand,wet,,,,"deepened well, prior depth of well = 78 cm; sand may be from previous well install"
 ,KWT-1,6/29/21,yellow p55,104,113,,,,,loam,wet non-satiated,,"7.5 YR, 3/3",,
 ,KWT-1,6/29/21,yellow p55,113,121,,,,,sandy clay loam,wet non-satiated,,"7.5 YR, 3/4",,
@@ -207,7 +212,8 @@
 ,"D6N, partial",6/29/21,yellow p55,177,188,,,,,"sandy clay, VGR",saturated,C/VF-F,"7.5 YR, 5/1","white, rose and orange mottled",large sand and subangular gravel
 ,"D6N, partial",6/29/21,yellow p55,188,196,,,,live root fibers,"sandy clay, VFGR",saturated,C/VF-F,"7.5 YR, 5/1","white, rose and orange mottled",fine gravels and pebbles
 ,,,,,,,,,,,,,,,
-26,EHT-XA5S,7/15/21,yellow p74,0,12,,,O,fibrous,HOF,dry,M/VF-C,,,augured completely new well hole; previous well depth was 114.5 cm; this was deepest of 4 trial holes
+26,EHT-XA5S,7/15/21,yellow p74,0,6,,,O,fibrous,HOF,dry,M/VF-C,,,augured completely new well hole; previous well depth was 114.5 cm; this was deepest of 4 trial holes
+,EHT-XA5S,7/15/21,yellow p74,6,12,,,,,HO,dry,M/VF-C,,,"split into HOF at top, HO at bottom of 12 cm layer "
 ,EHT-XA5S,7/15/21,yellow p74,12,32,,,,,silty clay,dry,"M/VF-F, F/M","7.5 YR, 3/1",,
 ,EHT-XA5S,7/15/21,yellow p74,32,42,,,,,silty clay,dry,"M/VF-F, F/M","7.5 YR, 4/1",,
 ,EHT-XA5S,7/15/21,yellow p74,42,63,,,,,silty clay,dry,"C/VF-F, F/M","7.5 YR, 4/1",,
@@ -216,11 +222,6 @@
 ,EHT-XA5S,7/15/21,yellow p74,85,103,,,,,sandy clay,moist,"VF/M, C/VF-F","10 YR, 3/1",orange mottled,
 ,EHT-XA5S,7/15/21,yellow p74,103,130,,,,fibrous,clay,moist,F/VF,"10 YR, 5/2",orange mottled,coarse gravel <15%
 ,EHT-XA5S,7/15/21,yellow p74,130,131,,,,,GR,,,,,unable to auger past rock and gravel
-,,,,,,,,,,,,,,,
-27,EWT-1,7/15/21,yellow V1 p77,109,120,,,,,sandy clay,moist,F/VF-F,"10 YR, 5/4",orange mottled,"coarse sand, mottled"
-,EWT-1,7/15/21,yellow V1 p77,120,148,,,,,sandy clay,moist,F/VF,"10 YR, 5/4",orange mottled,"finer sand, mottled"
-,EWT-1,7/15/21,yellow V1 p77,148,151,,,,,sandy clay,saturated,F/VF,"10 YR, 5/3",,
-,EWT-1,7/15/21,yellow V1 p77,151,152,,,,,GR,,,,,"hit rock, could not auger beyond it"
 ,,,,,,,,,,,,,,,
 28,EET-2,7/15/21,yellow V1 p77,115,128,,,,,sandy clay,moist,C/VF-F,"2.5 Y, 6/2", yellow-orange-green mottled,
 ,EET-2,7/15/21,yellow V1 p77,128,130,,,,,sandy clay,moist,,,,thin layer of coarse gravel 28-40 mm

@@ -52,21 +52,18 @@ import scripts.groundwater.well_utils as well_utils
 
 ## Specific Yield values
 SY_STAR = 0.04 # center of sand, silt and clay in Loheide et al 2005 Fig 10
-
-# Sy for gravel based on average for "Medium Gravel" 
-#   citation: Johnson (1967) p. D1 Average Sy = 0.23
-#   citation: Johnson (1967) Table 28: 
-        # D50 Sy  = 0.13 med gravel
-        #         = 0.12 coarse gravel
-        #         = 0.17 fine gravel
-        #         = 0.22 gravelly sand
-        #         = 0.28 coarse sand
-SY_GRAVEL = 0.13
+# Coarse or organic layers have no Brooks-Corey or VG parameters in
+# lookup tables, so they get a fixed Sy. 
+# TODO: Address REDUNDANCY, also recorded in sy_lookup.csv with citations
+SY_GRAVEL = 0.13 # Sy  = 0.13 med gravel in Johnson (1967) Table 28
 SY_HOF = 0.4 # Sy, peaty soils, high organic matter, fibrous, undecomposed
 # SY_HOF source: Boelter 1969, Grover and Baldock 2013, Menberu et al 2021
 SY_HO = 0.12 # Sy, peaty soils, high organic matter, decomposed
 # SY_HO source: Boelter 1969, Boelter 1974, Kechavarzi et al 2007
-# TODO: Address REDUNDANCY, also recorded in sy_lookup.csv with citations
+FIXED_SY_CODES = {'GR': SY_GRAVEL, 'HO': SY_HO, 'HOF': SY_HOF}
+# Layers that break the capillary connection when they sit entirely above
+# the water table: pores too large to hold a capillary fringe.
+CAPILLARY_BREAK_CODES = ['GR', 'HOF']
 
 ## ET Calc Settings
 SMOOTH = False # Smooth recharge?
@@ -75,15 +72,31 @@ WELL_DEPTH_BUFFER_mm = 10 # for sensing bottom of well, filter out bad data
 NEG_ET_FILTER = False # for removing negative ET results prior to plot
 
 ## PET (or reference ET) Calc Settings
-
 PET_COL = "PET_PM_mm_day" # Use Penman-Monteith for ref ET
 #PET_COL = "PET_PT_mm_day" # Use Priestley-Taylor for ref ET, similar to PM
-
 
 # If True, Duke and VG set ET equal to PET when gw_00 <= 0.; otherwise ET
 # TODO: Code only works if False.
 #       If important, need to review and refactor code to handle PET assignmt.
 USE_PET_IF_STAND_WATER = False
+
+# Parameters required from each lookup table
+DUKE_PARAM_NAMES = ['phi', 'Sr', 'ha_cm', 'lambda']
+VG_RETENTION_NAMES = ['theta_r', 'theta_s', 'alpha', 'n']
+VG_PARAM_NAMES = VG_RETENTION_NAMES + ['Ks']
+
+# TODO: For root depths, use direct field observation of root depth in soil profile date
+# Define typical root depths for plant functional types (in cm).
+# Adjust these values based on your site's specific ecology.
+PLANT_ROOT_DEPTHS = {
+    'Willow': 0.0,             # Deep-rooted: bypasses shallow gravel
+    'Sedge': 0.0,               # Medium-rooted
+    'Mixed Herbaceous': 0.0     # Shallow-rooted
+}
+
+# Columns returned by every White-method ET function
+WHITE_OUTPUT_COLUMNS = ["date", "doy", "year", "well_id", "ET_gw_mm",
+                        "R_mm", "S_mm", "Sy_star", "method_id", "gw_00"]
     
 ## Directory and Filenames based on structure in github
 groundwater_data_dir = PROJECT_ROOT / 'data/field_observations/groundwater/'
@@ -119,20 +132,6 @@ lai_data_dir = PROJECT_ROOT / 'data/field_observations/vegetation/LAI/'
 lai_data_filepath = lai_data_dir / 'LAI_2025_Corrected.csv'
 
 save_plots_dir = PROJECT_ROOT / 'results/plots/ET/'
-
-# JN 11/15/26 Not used, should match method_id
-#save_csv_dir = PROJECT_ROOT / 'data/calculated_time_series/ET/ET_daily_2025_White_constantSy.csv'
-#ET_calc_data_dir = PROJECT_ROOT / 'data/ET_calculations/'
-#ET_calc_filepath = ET_calc_data_dir / 'ET_daily_2025_White_constantSy.csv'
-
-# TODO: For root depths, use direct field observation of root depth in soil profile date
-# Define typical root depths for plant functional types (in cm).
-# Adjust these values based on your site's specific ecology.
-PLANT_ROOT_DEPTHS = {
-    'Willow': 0.0,             # Deep-rooted: bypasses shallow gravel
-    'Sedge': 0.0,               # Medium-rooted
-    'Mixed Herbaceous': 0.0     # Shallow-rooted
-}
 
 # ---- FUNCTIONS ---
 
@@ -550,38 +549,6 @@ def calculate_storage_recharge(df: pd.DataFrame) -> pd.DataFrame:
 
     return df
 
-def average_sy(df_sy: pd.DataFrame, df_wells: pd.DataFrame) -> pd.DataFrame:
-    """
-    Calculates the average specific yield for each well 
-        based on Sy for the soil texture and its thickness
-
-    Parameters:
-    df_sy: a dataframe with specific yield information for each soil texture
-    df_wells: a data frame with well information including soil texture and depth
-    
-    Returns:
-    a dataframe with the average specific yield for each well
-    """
-
-    # Set the key column as the index, select the value column, and convert to dict
-    soil_sy_dict = df_sy.set_index('soil_texture')['Sy'].to_dict()
-
-    #  Data Cleaning
-    df_wells = df_wells.dropna(subset=['well_id']).copy()
-    df_wells = update_wells(df_wells)
-
-    #  Math and Calculations
-    df_wells['Sy'] = df_wells['soil_texture_code'].map(soil_sy_dict)
-    df_wells['thickness'] = df_wells['stop_depth_cm'] - df_wells['start_depth_cm']
-    df_wells['Sy_weighted'] = df_wells['Sy'] * df_wells['thickness']
-
-
-    #  Grouping and Averaging
-    well_summary = df_wells.groupby('well_id')[['Sy_weighted', 'thickness']].sum()
-    well_summary['average_Sy'] = well_summary['Sy_weighted'] / well_summary['thickness']
-
-    return well_summary[['average_Sy']].reset_index()
-
 def process_date_and_year(df, raw_date_col, year):
         df_clean = df.copy()
         df_clean['date_dt'] = pd.to_datetime(df_clean[raw_date_col])
@@ -598,57 +565,18 @@ def prepare_merged_et_df(
     """Helper function to perform shared data cleaning, filtering,
     cover mapping, and well log depth conversions.
     """
-    ##TODO ensure that all of the datetimes work out correctly and that the merge is correct.
-    # Retrieve 'plant_type' and other well categories using your utility function
+    # TODO ensure that all of the datetimes work
+    #      and that the merge is correct.
+    
+    # Retrieve 'plant_type' and other well categories
     df = well_utils.get_well_categories(df_input)
 
-    # Ensure the 'year' column is numeric so we can filter exactly for the target year
+    # Ensure the 'year' column is numeric
     df["year"] = pd.to_numeric(df["year"], errors="coerce")
     df_year = df[df["year"] == year].copy()
 
-    # Convert dates to standard pandas datetime objects to ensure accurate merging
+    # Convert dates to pandas datetime objects for accurate merging later
     df_year["date"] = pd.to_datetime(df_year["date"])
-    
-    #merged_df = get_PET(df_year, pet_df, station_PET_df, year)
-    # # Clean and standardize the primary PET dataframe dates
-    # pet_clean = pet_df.copy()
-    # pet_clean["Date"] = pd.to_datetime(pet_clean["Date"])
-
-    # If a station PET dataframe is provided, clean and standardize it too
-    # if station_PET_df is not None:
-    #     station_PET_clean = station_PET_df.copy()
-    #     station_PET_clean["Date"] = pd.to_datetime(
-    #         station_PET_clean["Date"]
-    #     )
-
-    #     # Filter the station PET data strictly for the requested year
-    #     station_PET_clean_year = station_PET_clean[
-    #         station_PET_clean["Date"].dt.year == year
-    #     ].copy()
-
-    #     # Rename the PET column here so it doesn't collide with the primary PET column during merge
-    #     station_PET_clean_year = station_PET_clean_year.rename(
-    #         columns={pet_col: "station_PET_mm_day"}
-    #     )
-
-    # # MERGE DATASETS
-    # # Left merge the primary PET data into the daily groundwater dataframe
-    # # Match on both 'date' and 'well_id' so each well gets its specific daily PET
-    # merged_df = df_year.merge(
-    #     pet_clean[["Date", "well_id", pet_col]],
-    #     left_on=["date", "well_id"],
-    #     right_on=["Date", "well_id"],
-    #     how="left",
-    # )
-
-    # # Left merge the station PET data (matches only by date, as station applies globally)
-    # if station_PET_df is not None:
-    #     merged_df = merged_df.merge(
-    #         station_PET_clean_year[["Date", "station_PET_mm_day"]],
-    #         left_on=["date"],
-    #         right_on=["Date"],
-    #         how="left",
-    #     )
 
     # DEFINE LAND COVER & PREPARE SOIL LOGS
     def map_to_cover(plant):
@@ -661,7 +589,8 @@ def prepare_merged_et_df(
 
     df_year["cover_type"] = df_year["plant_type"].apply(map_to_cover)
 
-    # Prepare well logs: Ensure depths are in millimeters to match the water table depth (gw_00)
+    # Prepare well logs: Ensure depths are in millimeters 
+    #       to match the water table depth (gw_00)
     logs = df_well_logs.copy()
     if "start_depth_mm" not in logs.columns:
         logs["start_depth_mm"] = logs["start_depth_cm"] * 10.0
@@ -743,9 +672,30 @@ def calculate_short_deployment_white_vars(daily_df: pd.DataFrame) -> pd.DataFram
 
 def calculate_vg_theta(h, theta_r, theta_s, alpha, n):
     """
+    Calculates the volumetric water content (theta) at a suction (matric)
+    head h (cm, positive above the water table) using the van Genuchten (1980)
+    soil water retention function, with the Mualem constraint m = 1 - 1/n.
+
+    Works on single numbers, numpy arrays or pandas Series.
+    """
+    # At or below the water table (h <= 0), the soil is fully saturated.
+    # Clipping h to 0 makes the formula return exactly theta_s there,
+    # row by row, without needing an if-statement.
+    h = np.maximum(h, 0.0)
+
+    # The m parameter is derived directly from n (Mualem assumption).
+    m = 1.0 - (1.0 / n)
+    return theta_r + (theta_s - theta_r) / ((1.0 + (alpha * h) ** n) ** m)
+
+
+def OLD_calculate_vg_theta(h, theta_r, theta_s, alpha, n):
+    """
     Calculates the volumetric water content (theta) 
-    at a specific suction (or matric) head (h) 
-    using the Mualem-van Genuchten soil water retention model.
+    at a specific suction (or matric) head (h in cm, positive above the 
+    water table) using the van Genuchten (1980) soil water retention function,
+    with the Mualem constraint m = 1 - 1/n.
+
+    Works on single numbers, numpy arrays or pandas Series.
     """
     # If the soil is at or below the water table, it is fully saturated.
     if h <= 0:
@@ -754,6 +704,568 @@ def calculate_vg_theta(h, theta_r, theta_s, alpha, n):
     # The m parameter is derived directly from n using the standard Mualem assumption.
     m = 1.0 - (1.0 / n)
     return theta_r + (theta_s - theta_r) / ((1.0 + (alpha * h)**n)**m)
+
+def check_vg_params(vg_df: pd.DataFrame) -> None:
+    """
+    Sanity check on van Genuchten parameters before any calculation.
+    ROSETTA tables (Schaap 2002) report log10(alpha), log10(n) and log10(Ks);
+    these must be back-transformed before use. A log10 value would show up
+    here as n <= 1 or alpha <= 0.
+    TODO: Ks cannot be checked this way; confirm by eye it is in cm/day.
+    """
+    bad_n = vg_df.loc[vg_df['n'] <= 1.0, 'soil_texture_code'].tolist()
+    bad_alpha = vg_df.loc[vg_df['alpha'] <= 0.0, 'soil_texture_code'].tolist()
+    if bad_n:
+        raise ValueError(f"DATA ERROR: VG n <= 1 for {bad_n}; VG requires "
+                         f"n > 1. Is the lookup storing log10(n)?")
+    if bad_alpha:
+        raise ValueError(f"DATA ERROR: VG alpha <= 0 for {bad_alpha}; must "
+                         f"be > 0 (1/cm). Is the lookup storing log10(alpha)?")
+
+def prepare_horizons(soil_df: pd.DataFrame, param_df: pd.DataFrame,
+                      param_names: list) -> pd.DataFrame:
+    """
+    Cleans the soil log and attaches soil parameters to every horizon.
+
+    Returns one row per horizon with columns: well_id, start_depth_cm,
+    stop_depth_cm, soil_texture_code, and the requested parameters
+    (NaN where a texture is not in the lookup; this only raises an error
+    later if a calculation actually needs those parameters).
+    """
+    horizons = (soil_df[['well_id', 'start_depth_cm', 'stop_depth_cm',
+                         'soil_texture_code']]
+                .dropna(subset=['well_id'])
+                .copy())
+
+    # Clean texture codes ONCE so every check below uses the same codes
+    horizons['soil_texture_code'] = (horizons['soil_texture_code']
+                                     .astype(str).str.strip())
+    horizons['start_depth_cm'] = horizons['start_depth_cm'].astype(float)
+    horizons['stop_depth_cm'] = horizons['stop_depth_cm'].astype(float)
+
+    # Soil logs can contain exact duplicate horizons (e.g. rows that differ
+    # only in gravel_amount_percent); keep one of each.
+    horizons = horizons.drop_duplicates()
+
+    # Attach soil parameters by texture code
+    params = param_df.copy()
+    params['soil_texture_code'] = (params['soil_texture_code']
+                                   .astype(str).str.strip())
+    available = [c for c in param_names if c in params.columns]
+    horizons = horizons.merge(params[['soil_texture_code'] + available],
+                              on='soil_texture_code', how='left',
+                              validate='many_to_one')
+    for col in param_names:
+        if col not in horizons.columns:
+            horizons[col] = np.nan
+
+    warn_overlaps_and_gaps(horizons)
+
+    # merge_asof (below) requires the horizons sorted by start depth
+    return horizons.sort_values('start_depth_cm').reset_index(drop=True)
+
+def attach_horizon(points: pd.DataFrame, horizons: pd.DataFrame,
+                    depth_col: str) -> pd.DataFrame:
+    """
+    For every row of `points` (needs 'well_id' and a depth column in cm),
+    attaches the soil horizon containing that depth:
+        start_depth_cm <= depth < stop_depth_cm.
+    Depths outside the soil log get NaN horizon columns.
+
+    Uses pd.merge_asof: like a merge, but matches each depth to the horizon
+    with the nearest start depth AT OR ABOVE it, within the same well.
+    The original row order and index of `points` are preserved.
+    """
+    left = points.assign(_row=points.index).sort_values(depth_col)
+    matched = pd.merge_asof(left, horizons,
+                            left_on=depth_col, right_on='start_depth_cm',
+                            by='well_id', direction='backward')
+
+    # merge_asof only checks start <= depth; also require depth < stop
+    outside = ~(matched[depth_col] < matched['stop_depth_cm'])
+    horizon_cols = [c for c in horizons.columns if c != 'well_id']
+    matched.loc[outside, horizon_cols] = np.nan
+
+    matched = matched.set_index('_row').rename_axis(points.index.name)
+    return matched.loc[points.index]
+
+def attach_capillary_break(points: pd.DataFrame, horizons: pd.DataFrame,
+                            depth_col: str) -> pd.DataFrame:
+    """
+    Capillary Check: for every row of `points`, adds 'break_bottom_cm', the
+    bottom depth of the deepest gravel or fibrous-organic layer lying
+    COMPLETELY above the water table (stop_depth_cm < depth), or NaN if there
+    is none. A coarse layer above the water table breaks the hydraulic
+    (capillary) connection to the surface.
+    """
+    breaks = (horizons.loc[horizons['soil_texture_code']
+                           .isin(CAPILLARY_BREAK_CODES),
+                           ['well_id', 'stop_depth_cm']]
+              .rename(columns={'stop_depth_cm': 'break_bottom_cm'})
+              .sort_values('break_bottom_cm'))
+
+    if breaks.empty:
+        return points.assign(break_bottom_cm=np.nan)
+
+    # allow_exact_matches=False gives a strict "<": a break layer whose
+    # bottom is exactly at the water table does not count as above it.
+    left = points.assign(_row=points.index).sort_values(depth_col)
+    matched = pd.merge_asof(left, breaks,
+                            left_on=depth_col, right_on='break_bottom_cm',
+                            by='well_id', direction='backward',
+                            allow_exact_matches=False)
+    matched = matched.set_index('_row').rename_axis(points.index.name)
+    return matched.loc[points.index]
+
+def require_params(rows: pd.DataFrame, names: list, method_label: str):
+    """Fails loudly if any row that needs soil parameters is missing them."""
+    missing = rows[names].isna()
+    if missing.any().any():
+        bad_codes = sorted(rows.loc[missing.any(axis=1),
+                                    'soil_texture_code'].unique())
+        bad_cols = list(missing.columns[missing.any()])
+        raise ValueError(f"DATA ERROR: {method_label} parameter(s) {bad_cols} "
+                         f"missing for soil texture(s) {bad_codes}.")
+
+def warn_overlaps_and_gaps(horizons: pd.DataFrame) -> None:
+    """Prints wells whose soil horizons overlap or leave depth gaps."""
+    by_depth = horizons.sort_values(['well_id', 'start_depth_cm'])
+    previous_stop = by_depth.groupby('well_id')['stop_depth_cm'].shift()
+
+    overlap_wells = by_depth.loc[by_depth['start_depth_cm'] < previous_stop,
+                                 'well_id'].unique()
+    gap_wells = by_depth.loc[by_depth['start_depth_cm'] > previous_stop,
+                             'well_id'].unique()
+    if len(overlap_wells):
+        print(f"WARNING: overlapping soil horizons for {list(overlap_wells)}; "
+              f"the horizon with the deepest start depth is used.")
+    if len(gap_wells):
+        print(f"WARNING: gap(s) in soil log for {list(gap_wells)}; depths in "
+              f"a gap are treated as outside the profile.")
+
+def report_skipped_days(method_id: str, skipped: dict) -> None:
+    """Prints one summary of well-days set to NaN, grouped by reason."""
+    for reason, wells in skipped.items():
+        if len(wells) == 0:
+            continue
+        print(f"[{method_id}] {len(wells)} well-days set to NaN: {reason}")
+        for well, n_days in wells.value_counts().items():
+            print(f"    {well}: {n_days} days")
+
+# ---- Method-specific Sy functions -----
+
+def average_sy(df_sy: pd.DataFrame, df_wells: pd.DataFrame) -> pd.DataFrame:
+    """
+    Calculates the average specific yield for each well 
+        based on Sy for the soil texture and its thickness
+
+    Parameters:
+    df_sy: a dataframe with specific yield information for each soil texture
+    df_wells: a data frame with well information including soil texture and depth
+    
+    Returns:
+    a dataframe with the average specific yield for each well
+    """
+
+    # Set the key column as the index, select the value column, and convert to dict
+    soil_sy_dict = df_sy.set_index('soil_texture')['Sy'].to_dict()
+
+    #  Data Cleaning
+    df_wells = df_wells.dropna(subset=['well_id']).copy()
+    df_wells = update_wells(df_wells)
+
+    #  Math and Calculations
+    df_wells['Sy'] = df_wells['soil_texture_code'].map(soil_sy_dict)
+    df_wells['thickness'] = df_wells['stop_depth_cm'] - df_wells['start_depth_cm']
+    df_wells['Sy_weighted'] = df_wells['Sy'] * df_wells['thickness']
+
+
+    #  Grouping and Averaging
+    well_summary = df_wells.groupby('well_id')[['Sy_weighted', 'thickness']].sum()
+    well_summary['average_Sy'] = well_summary['Sy_weighted'] / well_summary['thickness']
+
+    return well_summary[['average_Sy']].reset_index()
+
+def estimate_ET_White_profile_Sy(
+    daily_df: pd.DataFrame,
+    soil_df: pd.DataFrame,
+    param_df: pd.DataFrame,
+    param_names: list,
+    sy_function,
+    method_id: str,
+    year: int = 2025,
+    strict: bool = False,
+) -> pd.DataFrame:
+    """
+    Shared daily workflow for White (1932) ET with a soil-profile-based Sy.
+
+    sy_function(active, horizons) -> pd.Series of Sy, indexed like `active`.
+        `active` holds the well-days that need a soil-based Sy, with the
+        horizon at the midnight water table ('soil_texture_code' and its
+        parameters) and 'break_bottom_cm' (capillary break) attached.
+
+    strict : if True, missing gw_00, R_mm or S_mm raises a ValueError
+             (original Duke behaviour); if False, ET is set to NaN.
+    """
+    if 'gw_00' not in daily_df.columns:
+        raise ValueError("DATA ERROR: daily groundwater data lacks 'gw_00'.")
+
+    # Create clean copies and filter to the requested year
+    df = daily_df.copy()
+    df['date'] = pd.to_datetime(df['date'])
+    df = df[df['date'].dt.year == year].copy()
+    df = df.sort_values(by=['well_id', 'date']).reset_index(drop=True)
+
+    # Get R and S for White WTF (smoothing happens here if SMOOTH = True)
+    df = calculate_storage_recharge(df)
+
+    # Soil log with parameters attached to every horizon (built ONCE, instead
+    # of filtering the soil table on every day, which was a main slowdown)
+    horizons = prepare_horizons(soil_df, param_df, param_names)
+
+    # Convert units from mm to cm (below the ground surface)
+    df['wt_cm'] = df['gw_00'] / 10.0
+    df['Sy_star'] = np.nan
+    df['ET_gw_mm'] = np.nan
+
+    # Ensure groundwater depth exists before calculating
+    missing_gw = df['wt_cm'].isna()
+    if strict and missing_gw.any():
+        first = df[missing_gw].iloc[0]
+        raise ValueError(f"DATA ERROR: Missing groundwater depth (gw_00) for "
+                         f"well '{first['well_id']}' on {first['date'].date()}.")
+
+    # ---------------------------------------------------------------------
+    # STANDING WATER CHECK (Negative or Zero Depth)
+    # If the water table is at or above the ground surface, bypass the soil
+    # mechanics and set ET directly to PET or NaN.
+    # TODO: Address two questions:
+    # 1. Is it valid to assume that ET = PET when there is standing water?
+    #    Some plants may close stomata in response to flooding; unclear of
+    #    the extent. Some sedges have adaptations, but MH and Willow?
+    # 2. If WTD is 0 at midnight, is it fair to assume ET = PET all day?
+    # ---------------------------------------------------------------------
+    standing = df['wt_cm'] <= 0.0
+    for i in df.index[standing]:   # loops over standing-water days only
+        et, sy = estimate_stand_water_et(df.loc[i], USE_PET_IF_STAND_WATER)
+        df.loc[i, ['ET_gw_mm', 'Sy_star']] = [et, sy]
+
+    # Skip if no soil profile data is available for this well
+    no_log = ~df['well_id'].isin(horizons['well_id'])
+
+    # Find the horizon containing the water table at midnight, for all
+    # remaining well-days at once. Skip if the water table sits outside the
+    # defined soil profile.
+    # TODO: Why only consider the single horizon at midnight?
+    #       (White_VG_slice methods consider all horizons above the WT.)
+    active = df.loc[~missing_gw & ~standing & ~no_log]
+    active = attach_horizon(active, horizons, 'wt_cm')
+    outside = active['soil_texture_code'].isna()
+    outside_wells = active.loc[outside, 'well_id']
+    active = active[~outside]
+    active = attach_capillary_break(active, horizons, 'wt_cm')
+
+    if strict:
+        # As in the original Duke code, R and S are required for mineral soil
+        needs_rs = ~active['soil_texture_code'].isin(FIXED_SY_CODES.keys())
+        bad = active[needs_rs & (active['R_mm'].isna() |
+                                 active['S_mm'].isna())]
+        if not bad.empty:
+            raise ValueError(f"DATA ERROR: Missing recharge (R_mm) or storage "
+                             f"(S_mm) for well '{bad.iloc[0]['well_id']}' "
+                             f"on {bad.iloc[0]['date'].date()}.")
+
+    if not active.empty:
+        # METHOD-SPECIFIC STEP: specific yield from the soil profile
+        sy = sy_function(active, horizons)
+
+        # Convert the observed storage and recharge signals into a physical
+        # water depth using the specific yield (White 1932): ET = Sy * (R + S)
+        # JN 11/26/26 Do not overwrite negative ET here; filter all methods
+        #             later. Also do not cap ET at PET here.
+        df.loc[active.index, 'Sy_star'] = sy
+        df.loc[active.index, 'ET_gw_mm'] = sy * (active['R_mm'] +
+                                                 active['S_mm'])
+
+    report_skipped_days(method_id, {
+        "missing midnight groundwater depth (gw_00)":
+            df.loc[missing_gw, 'well_id'],
+        "no soil profile for well":
+            df.loc[~missing_gw & ~standing & no_log, 'well_id'],
+        "water table outside the soil profile": outside_wells,
+    })
+
+    df['method_id'] = method_id
+    return df[WHITE_OUTPUT_COLUMNS]
+
+def sy_duke(active: pd.DataFrame,
+                     horizons: pd.DataFrame = None) -> pd.Series:
+    """
+    Specific yield from Duke (1972) Eq. 8, using Brooks-Corey (1964)
+    parameters (Rawls et al. 1982) of the single horizon containing the
+    midnight water table:
+
+        Sy = (phi - Sr) * [1 - (ha_eff / d)^lambda]
+
+    Includes a capillary truncation for overlying gravel (GR) and fibrous
+    organic (HOF) layers. `horizons` is unused (shared signature).
+    """
+    wt_depth_cm = active['wt_cm']
+
+    # GRAVEL / ORGANIC REGIME: the water table is inside a GR, HO or HOF
+    # layer, which cannot hold a capillary fringe. Fixed Sy; bypasses Duke.
+    # TODO: P1, include HO and HOF in "active gravel" mode??
+    # TODO: Check Sy assignment for GR, HO. We do not have Brooks-Corey (1964)
+    #       params for these, so use fixed values (top of file).
+    #       Note that in soil profile logs, GR assignment seems reasonable.
+    fixed_sy = active['soil_texture_code'].map(FIXED_SY_CODES)
+    is_mineral = fixed_sy.isna()
+
+    # MINERAL SOIL REGIME: unsaturated zone drainage (Duke 1972)
+    # TODO: we use geometric means from Rawls and Brakensiek (1989) Table III.
+    #       Should we also test the arithmetic means (ha_cm_arithmetic,
+    #       lambda_arithmetic in duke_lookup.csv)? Sensitivity analysis?
+    require_params(active[is_mineral], DUKE_PARAM_NAMES, "Duke")
+
+    # phi (Porosity): total volume fraction of soil pores.
+    # Sr (residual saturation): fraction of the soil's void space occupied by
+    #     the immobile wetting phase (water drained relative to a water
+    #     table, in equilibrium).
+    #     WARNING: Sr is not SR. SR (specific retention) = fraction of the
+    #     soil's BULK volume held by capillary/matric tension.
+    # ha_cm (air-entry or bubbling pressure head): approx. the capillary head
+    #     when the air phase first becomes continuous.
+    # lambda: pore-size distribution index; controls how fast water drains
+    #     as tension increases.
+
+    # max_sy: the maximum water the soil can release if drained completely
+    #         by gravity. NOTE: SR in Duke (1972) = Sr in Rawls (re-check?)
+    max_sy = active['phi'] - active['Sr']
+
+    # Effective air-entry pressure head (ha_eff). If gravel sits above the
+    # water table, the capillary fringe stops at the gravel boundary, so we
+    # shrink the air-entry pressure to match the available vertical space.
+    # Otherwise, assume air-entry pressure head = capillary fringe thickness.
+    has_break = active['break_bottom_cm'].notna()
+    dist_to_gravel = (wt_depth_cm - active['break_bottom_cm']).clip(lower=0.0)
+    ha_eff = active['ha_cm'].where(~has_break,
+                                   np.minimum(active['ha_cm'], dist_to_gravel))
+
+    # Duke (1972) Eq. 8: Sy[1 - (Pb/gamma*H)^lambda],
+    # where Pb/gamma = bubbling pressure head
+    depth_factor = 1.0 - (ha_eff / wt_depth_cm) ** active['lambda']
+
+    # KLS 12/01/26 Floor at 0 to prevent negative Sy (and ET sign flips)
+    sy_mineral = (max_sy * depth_factor).clip(lower=0.0)
+
+    # Fixed Sy for gravel/organic rows, Duke Sy for mineral soil rows
+    return fixed_sy.where(~is_mineral, sy_mineral)
+
+def sy_vg(active: pd.DataFrame,
+                   horizons: pd.DataFrame = None) -> pd.Series:
+    """
+    van Genuchten (1980) analog of the Duke (1972) method: Sy from the
+    single horizon containing the midnight water table, assuming the whole
+    unsaturated column above it has that horizon's properties.
+
+    For a homogeneous column in hydrostatic equilibrium, the drop in water
+    content from the water table to the top of the column gives:
+
+        Sy = theta_s - theta(H)
+
+    where H (cm) = height of the unsaturated column above the water table,
+    i.e. depth to the water table, or distance to an overlying capillary
+    break. This is the same form as Duke Eq. 8, which uses Brooks-Corey
+    theta(h) instead of van Genuchten theta(h). `horizons` is unused.
+    """
+    # GRAVEL / ORGANIC REGIME: same fixed Sy as the Duke method
+    fixed_sy = active['soil_texture_code'].map(FIXED_SY_CODES)
+    is_mineral = fixed_sy.isna()
+    require_params(active[is_mineral], VG_RETENTION_NAMES, "van Genuchten")
+
+    # Top of the connected unsaturated column: the ground surface, or the
+    # bottom of an overlying capillary break (gravel / fibrous organic).
+    top_cm = active['break_bottom_cm'].fillna(0.0)
+    column_height_cm = active['wt_cm'] - top_cm
+
+    # Water content at the top of the column (suction = column height)
+    theta_top = calculate_vg_theta(column_height_cm,
+                                   active['theta_r'], active['theta_s'],
+                                   active['alpha'], active['n'])
+    sy_mineral = (active['theta_s'] - theta_top).clip(lower=0.0)
+
+    return fixed_sy.where(~is_mineral, sy_mineral)
+
+def vg_slice_table(active: pd.DataFrame,
+                   horizons: pd.DataFrame,
+                   kinematic: bool = False,
+                   observation_time_days: float = 1.0,
+                   fixed_sy_by_code: dict = None,
+                   legacy_slices: bool = False) -> pd.DataFrame:
+    """
+    Builds a table with ONE ROW PER 1-cm SLICE for every well-day in
+    `active` (needs 'well_id', 'wt_cm', 'break_bottom_cm'), and the water
+    released by each slice for a 1 cm water table drop:
+
+        water released = [theta(h) - theta(h + 1)] * slice thickness
+
+    where h = height of the slice above the water table (suction head,
+    hydrostatic equilibrium). Before the drop, a slice h cm above the water
+    table holds theta(h); after the water table drops 1 cm, the same slice
+    is h + 1 cm above it and holds theta(h + 1). Each slice uses the van
+    Genuchten parameters of its OWN horizon, so layered soils are handled.
+
+    Sums 'water_cm' over the slices of a well-day gives Sy for that day
+    (see sy_vg_slices). The table is also useful on its own for diagnosis,
+    e.g. which slices and horizons control Sy on a day with an ET spike.
+
+    kinematic : if True, scale each slice by the fraction that can drain
+                within observation_time_days, using Ks (see below).
+    fixed_sy_by_code : fixed Sy for GR/HO/HOF (default FIXED_SY_CODES).
+                To reproduce the previous code use
+                {'GR': 0.20, 'HO': 0.15, 'HOF': 0.15}.
+    legacy_slices : if True, reproduce the previous slice placement
+                (left edge of slices at integer offsets from the top).
+                Default False uses slices stacked upward from the water table
+                and evaluated at their midpoints (more accurate, aligned with
+                the water table).
+    """
+    # if not defined as method param, then assign global variable
+    fixed_sy_by_code = fixed_sy_by_code or FIXED_SY_CODES
+
+    # Set the top boundary for integration. If a capillary break exists,
+    # only integrate from the bottom of the break; otherwise from the surface.
+    days = active[['well_id', 'wt_cm']].copy()
+    days['top_cm'] = active['break_bottom_cm'].fillna(0.0)
+
+    # --- 1. Divide the column into slices, from the top boundary down to
+    #        the newly dropped water table at depth wt + 1 ---
+    # Repeat each well-day row once per slice, then number the slices
+    # 0, 1, 2, ... within each day.
+    n_slices = np.ceil(days['wt_cm'] + 1.0 - days['top_cm']).astype(int)
+    slices = days.loc[days.index.repeat(n_slices.to_numpy())].copy()
+    slices['k'] = slices.groupby(level=0).cumcount()
+    slices = slices.rename_axis('day_row').reset_index()
+
+    d = slices['wt_cm']
+    if legacy_slices:
+        # Previous code: slices of 1 cm starting at the top boundary, each
+        # evaluated at its upper (shallow) edge.
+        slices['z_cm'] = slices['top_cm'] + slices['k']
+        slices['thickness_cm'] = 1.0
+        # The slice "at the water table" (z >= d) is the 1-cm drop zone
+        slices['drop_zone_cm'] = np.where(slices['z_cm'] >= d, 1.0, 0.0)
+    else:
+        # Slices stacked upward from the dropped water table (d + 1), so the
+        # first slice is exactly the 1-cm drop zone [d, d+1]. The top slice
+        # may be thinner than 1 cm. Each slice is evaluated at its midpoint.
+        slice_bottom_cm = d + 1.0 - slices['k']
+        slice_top_cm = np.maximum(slice_bottom_cm - 1.0, slices['top_cm'])
+        slices['thickness_cm'] = slice_bottom_cm - slice_top_cm
+        slices['z_cm'] = 0.5 * (slice_bottom_cm + slice_top_cm)
+        # Portion of each slice inside the drop zone [d, d+1]
+        slices['drop_zone_cm'] = (np.minimum(slice_bottom_cm, d + 1.0) -
+                                  np.maximum(slice_top_cm, d)).clip(lower=0.0)
+
+    # --- 2. Identify which soil horizon each slice falls into ---
+    # (slices outside the soil log get NaN and contribute 0)
+    slices = attach_horizon(slices, horizons, 'z_cm')
+    inside = slices['soil_texture_code'].notna()
+
+    # --- 3. Gravel / organic slices (fixed Sy, no VG parameters) ---
+    # Only the part of these layers inside the 1-cm drop zone drains.
+    # Slices above the water table are treated as already drained (0).
+    # TODO: HO above the WT contributes 0 but is not a capillary break; OK?
+    fixed_sy = slices['soil_texture_code'].map(fixed_sy_by_code)
+    is_fixed = inside & fixed_sy.notna()
+    slices['water_fixed_cm'] = np.where(
+        is_fixed, fixed_sy * slices['drop_zone_cm'], 0.0)
+
+    # --- 4. Mineral soil slices: van Genuchten equilibrium drainage ---
+    is_soil = inside & ~is_fixed
+    require_params(slices[is_soil], VG_RETENTION_NAMES, "van Genuchten")
+    vg = [slices['theta_r'], slices['theta_s'], slices['alpha'], slices['n']]
+
+    # Suction head and moisture content BEFORE the 1 cm water table drop
+    # (h <= 0, at or below the water table, is saturated).
+    slices['h_current_cm'] = d - slices['z_cm']
+    slices['theta_current'] = calculate_vg_theta(slices['h_current_cm'], *vg)
+
+    # Suction head and moisture content AFTER the 1 cm water table drop
+    slices['h_dropped_cm'] = (d + 1.0) - slices['z_cm']
+    slices['theta_dropped'] = calculate_vg_theta(slices['h_dropped_cm'], *vg)
+
+    # Water released by each slice (cm) if given infinite time to drain
+    # (the equilibrium, or "ultimate", value)
+    slices['water_ultimate_cm'] = np.where(
+        is_soil,
+        np.maximum(slices['theta_current'] - slices['theta_dropped'], 0.0)
+        * slices['thickness_cm'],
+        0.0)
+
+    # --- 5. Optional kinematic drainage-time correction ---
+    if kinematic:
+        # Ensure saturated hydraulic conductivity (Ks, cm/day) exists.
+        require_params(slices[is_soil], ['Ks'], "van Genuchten (Ks)")
+
+        # Characteristic drainage time of each slice: t_c = water / Ks.
+        # Scale each slice by the fraction that can drain within the
+        # observation window: 1 - exp(-t / t_c).
+        # CAUTION: this correction is not derived from Richards' equation,
+        # uses Ks rather than unsaturated K(theta), and depends on the
+        # slice thickness. Treat as a sensitivity case, not a result.
+        with np.errstate(divide='ignore', invalid='ignore'):
+            fraction = -np.expm1(-observation_time_days * slices['Ks'] /
+                                 slices['water_ultimate_cm'])
+        can_drain = (is_soil & (slices['Ks'] > 0) &
+                     (slices['water_ultimate_cm'] > 0))
+        slices['fraction_drained'] = np.where(can_drain, fraction, 0.0)
+        water_soil_cm = slices['water_ultimate_cm'] * slices['fraction_drained']
+    else:
+        water_soil_cm = slices['water_ultimate_cm']
+
+    # Total water released by each slice (cm) for a 1 cm water table drop
+    slices['water_cm'] = slices['water_fixed_cm'] + water_soil_cm
+    return slices
+
+def sy_vg_slices(active: pd.DataFrame, 
+                 horizons: pd.DataFrame,
+                 **slice_options) -> pd.Series: # TODO: What is **slice_options
+    """
+    Sy for each well-day = total water released by all of its slices (cm)
+    per 1 cm water table drop, bounded between physically possible limits
+    (0 to 1). See vg_slice_table for the physics and options.
+
+    As an approximation, the daily water table fall is treated as a series
+    of equilibrium profiles (quasi-equilibrium). Without the kinematic
+    option, the result is the equilibrium Sy, an upper bound on the water
+    released.
+    """
+    slices = vg_slice_table(active, horizons, **slice_options)
+    sy = slices.groupby('day_row')['water_cm'].sum()
+    return sy.reindex(active.index, fill_value=0.0).clip(0.0, 1.0)
+
+
+def vg_sy_for_depths(points: pd.DataFrame, soil_df: pd.DataFrame,
+                     vg_df: pd.DataFrame, return_slices: bool = False,
+                     **slice_options):
+    """
+    Slice-integrated VG Sy for any set of (well_id, wt_cm) pairs, outside the
+    daily ET workflow. Uses:
+      - Sy-vs-depth curves: pass a depth grid for each well.
+      - Diagnosing a spike: pass the well and its midnight depth that day,
+        with return_slices=True to see each slice's contribution.
+    """
+    check_vg_params(vg_df)
+    horizons = prepare_horizons(soil_df, vg_df, VG_PARAM_NAMES)
+    pts = points[['well_id', 'wt_cm']].reset_index(drop=True)
+    pts = attach_capillary_break(pts, horizons, 'wt_cm')
+    slices = vg_slice_table(pts, horizons, **slice_options)
+    # TODO: Explain this line
+    sy = (slices.groupby('day_row')['water_cm'].sum()
+          .reindex(pts.index, fill_value=0.0).clip(0.0, 1.0))
+    result = pts.assign(Sy=sy)
+    return (result, slices) if return_slices else result
 
 def get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0):
     """
@@ -857,6 +1369,8 @@ def get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observatio
         
     # Ensure the final composite Sy remains bounded between physically possible limits (0 to 1).
     return max(0.0, min(total_effective_sy, 1.0))
+
+# ---- ET Calculation Functions ----
 
 def estimate_stand_water_et(
     row: pd.Series,
@@ -999,7 +1513,28 @@ def estimate_ET_White_wavg_Sy(
         ]
     ].dropna()
 
-def estimate_ET_White_Duke_Sy(
+def estimate_ET_White_Duke_Sy(daily_df: pd.DataFrame, 
+                              soil_df: pd.DataFrame,
+                              rawls_df: pd.DataFrame,
+                              year: int = 2025
+) -> pd.DataFrame:
+    """
+    ET_g (mm/day) via White (1932) with Sy from Duke (1972) Eq. 8 and
+    Brooks-Corey (1964) parameters from Rawls et al. (1982), based on the
+    single horizon at the midnight water table. Includes a capillary
+    truncation check for overlying gravel (GR) and fibrous organic (HOF).
+
+    Fails loudly (ValueError) on missing gw_00, R_mm, S_mm or soil params.
+    Standing water: see estimate_stand_water_et and USE_PET_IF_STAND_WATER.
+    """
+    # TODO: should calculate_short_deployment_white_vars() be applied here,
+    #       or in calculate_storage_recharge() for all methods?
+    return estimate_ET_White_profile_Sy(
+        daily_df, soil_df, rawls_df, DUKE_PARAM_NAMES,
+        sy_function=sy_duke,
+        method_id="White_Duke", year=year, strict=True)
+
+def OLD_estimate_ET_White_Duke_Sy(
     daily_df: pd.DataFrame, 
     soil_df: pd.DataFrame, 
     rawls_df: pd.DataFrame,
@@ -1309,8 +1844,78 @@ def estimate_ET_White_Duke_Sy(
         ]
     ]
 
+def estimate_ET_White_VG(daily_df: pd.DataFrame, 
+                         soil_df: pd.DataFrame,
+                         vg_df: pd.DataFrame,
+                         year: int = 2025
+) -> pd.DataFrame:
+    """
+    ET_g (mm/day) via White (1932) with Sy from the van Genuchten (1980)
+    retention function (ROSETTA class-average parameters, Schaap et al. 2001),
+    based on the single horizon at the midnight water table. VG analog of
+    estimate_ET_White_Duke_Sy: Sy = theta_s - theta(column height).
+    """
+    check_vg_params(vg_df)
+    return estimate_ET_White_profile_Sy(
+        daily_df, soil_df, vg_df, VG_PARAM_NAMES,
+        sy_function=sy_vg,
+        method_id="White_VG", year=year)
 
-def estimate_ET_White_VG(
+def estimate_ET_White_VG_slice(daily_df: pd.DataFrame,
+                               soil_df: pd.DataFrame,
+                               vg_df: pd.DataFrame,
+                               year: int = 2025,
+                               fixed_sy_by_code: dict = None,
+                               legacy_slices: bool = False
+) -> pd.DataFrame:
+    """
+    ET_g (mm/day) via White (1932) with equilibrium Sy integrated over 1-cm
+    slices from the water table up to the surface (or capillary break),
+    each slice using the VG parameters of its own horizon (layered soils).
+    No drainage-time correction. See vg_slice_table for details.
+    """
+    check_vg_params(vg_df)
+
+    def sy_function(active, horizons):
+        return sy_vg_slices(active, horizons, kinematic=False,
+                            fixed_sy_by_code=fixed_sy_by_code,
+                            legacy_slices=legacy_slices)
+
+    return estimate_ET_White_profile_Sy(
+        daily_df, soil_df, vg_df, VG_PARAM_NAMES,
+        sy_function=sy_function,
+        method_id="White_VG_slice", year=year)
+
+
+def estimate_ET_White_VG_slice_kinematic(
+        daily_df: pd.DataFrame,
+        soil_df: pd.DataFrame,
+        vg_df: pd.DataFrame,
+        year: int = 2025,
+        observation_time_days: float = 1.0,
+        fixed_sy_by_code: dict = None,
+        legacy_slices: bool = False
+) -> pd.DataFrame:
+    """
+    Uses estimate_ET_White_VG_slice with a kinematic drainage-time correction
+    based on Ks (delayed or truncated yield over the observation window).
+    See vg_slice_table for details and caveats.
+    """
+    check_vg_params(vg_df)
+
+    def sy_function(active, horizons):
+        return sy_vg_slices(active, horizons, kinematic=True,
+                            observation_time_days=observation_time_days,
+                            fixed_sy_by_code=fixed_sy_by_code,
+                            legacy_slices=legacy_slices)
+
+    return estimate_ET_White_profile_Sy(
+        daily_df, soil_df, vg_df, VG_PARAM_NAMES,
+        sy_function=sy_function,
+        method_id="White_VG_slice_kinematic", year=year)
+
+
+def OLD_estimate_ET_White_VG(
     daily_df: pd.DataFrame, 
     soil_df: pd.DataFrame, 
     vg_df: pd.DataFrame, 
@@ -1896,8 +2501,8 @@ def estimate_ET_Shaw(
 
 def filter_ET_by_precip(et_df: pd.DataFrame, precip_df: pd.DataFrame, threshold_mm: float = 8.0, recovery_days: int = 3) -> pd.DataFrame:
     """
-    Filters out storage and recharge terms on days with heavy precipitation and subsequent recovery days
-    by setting target columns to NaN.
+    Filters out storage, recharge, and Sy terms when heavy precipitation and 
+    subsequent recovery days by setting target columns to NaN.
 
     Parameters:
     et_df: populated ET estimate dataframe to filter
@@ -1950,7 +2555,7 @@ def filter_ET_by_precip(et_df: pd.DataFrame, precip_df: pd.DataFrame, threshold_
         print(f"\n--- No ET records masked due to precipitation (threshold = {threshold_mm} mm) ---\n")
     
     # Set target columns to NaN for the flagged rows using .loc
-    filtered_df.loc[filtered_df["exclude_ET"], ["ET_gw_mm", "R_mm", "S_mm"]] = np.nan
+    filtered_df.loc[filtered_df["exclude_ET"], ["ET_gw_mm", "R_mm", "S_mm", "Sy_star"]] = np.nan
     
     # Drop the temporary "exclude_ET" column to keep the dataframe clean.
     filtered_df = filtered_df.drop(columns=["exclude_ET"])
@@ -1959,16 +2564,16 @@ def filter_ET_by_precip(et_df: pd.DataFrame, precip_df: pd.DataFrame, threshold_
 
 def filter_ET_by_well_depth(et_df: pd.DataFrame, gw_df: pd.DataFrame, 
                             well_df: pd.DataFrame, 
-                            buffer_mm: float = 50.0) -> pd.DataFrame:
+                            buffer_mm: float = 10.0) -> pd.DataFrame:
     """
-    Sets storage and recharge terms to NA for days when the groundwater level 
+    Sets storage, recharge, and Sy terms to NA for days when the gw level 
     drops below the total depth of the well, minus a safety buffer. 
 
     Parameters:
     et_df: populated ET estimate dataframe to filter
     gw_df: daily groundwater dataframe with start-of-day gw levels (gw_00, now in mm)
     well_df: dataframe with soil survey data including stop_depth_cm to calculate total well depth
-    buffer_mm: safety buffer in mm to exclude data before the well goes completely dry (default is 50.0 mm / 5 cm)
+    buffer_mm: safety buffer in mm to exclude data before the well goes completely dry (default is 10.0 mm / 1 cm)
     
     Returns:
     filtered ET estimate dataframe
@@ -2006,7 +2611,8 @@ def filter_ET_by_well_depth(et_df: pd.DataFrame, gw_df: pd.DataFrame,
         print(f"\n--- Setting {len(dry_records)} records to NaN due to dry well conditions (buffer = {buffer_mm} mm) ---")
         for well, group in dry_records.groupby("well_id"):
             dates = group["date"].dt.strftime("%Y-%m-%d").tolist()
-            print(f"{well}: Masked {len(dates)} days -> {dates}")
+            print(f"{well}: Masked {len(dates)} days")
+            #print(f"{well}: Masked {len(dates)} days -> {dates}")
         print("----------------------------------------------------------------------------------\n")
     else:
         print(f"\n--- No ET records masked due to dry well conditions (buffer = {buffer_mm} mm) ---\n") 
@@ -2014,8 +2620,17 @@ def filter_ET_by_well_depth(et_df: pd.DataFrame, gw_df: pd.DataFrame,
     # ---- 5. APPLY THE MASK TO ET DATA ----
     filtered_et = et_df.merge(mask_df[["well_id", "date", "is_dry"]], on=["well_id", "date"], how="left")
     
-    # Set target columns to NaN for flagged rows
-    filtered_et.loc[filtered_et["is_dry"], ["ET_gw_mm", "R_mm", "S_mm"]] = np.nan
+    # Rows with no match in the mask (no depth data) are treated as not dry.
+    # Without this, NaN in a boolean mask raises an error in .loc
+    filtered_et["is_dry"] = filtered_et["is_dry"].fillna(False).astype(bool)
+
+    # Set target columns to NaN for flagged rows.
+    # Sy_star is also invalid here: when the well is dry, the logger reads the
+    # bottom of the well, not the water table, so Sy is computed from a false
+    # depth. (Contrast with rain days, where the depth is real and Sy is
+    # valid; only R and S are contaminated, so Sy is NOT masked there.)
+    filtered_et.loc[filtered_et["is_dry"],
+                    ["ET_gw_mm", "R_mm", "S_mm", "Sy_star"]] = np.nan
     
     # Drop the temporary column
     filtered_et = filtered_et.drop(columns=["is_dry"]) 
@@ -2762,135 +3377,6 @@ def plot_cumulative_et_box(df: pd.DataFrame, well_col: str = "well_id", save_dir
         else:
             plt.show()
 
-# def estimate_ET_White_VG_Smoothed(
-#     daily_df: pd.DataFrame, 
-#     soil_df: pd.DataFrame, 
-#     vg_df: pd.DataFrame, 
-#     pet_df: pd.DataFrame,
-#     station_PET_df: pd.DataFrame = None,
-#     year: int = 2025,
-#     smoothing_window: int = 2  
-# ) -> pd.DataFrame:
-#     """
-#     Calculates daily groundwater evapotranspiration (ET_g) using a modified White method.
-#     This dynamically calculates specific yield using van Genuchten parameters and a 
-#     kinematic drainage time correction to account for delayed yield in heavy soils.
-#     """
-    
-#     METHOD_ID = "White_VG"
-    
-#     df = daily_df.copy()
-#     df['date'] = pd.to_datetime(df['date'])
-#     df = df[df['date'].dt.year == year].copy()
-    
-#     df = df.sort_values(by=['well_id', 'date'])
-    
-#     # JN 11/26/26 redundant, already validated this data
-#     #df = update_wells(df)
-    
-#     soil_clean = soil_df.copy()
-
-
-#     df['gw_00_smooth'] = df.groupby('well_id')['gw_00'].transform(
-#         lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-#     )
-    
-#     # 2. OVERWRITE THE RAW DATA SO THE WHITE METHOD ONLY SEES THE CLEAN SIGNAL
-#     df['gw_00'] = df['gw_00_smooth']
-
-#     # 3.  CALCULATE RECHARGE
-#     df = calculate_storage_recharge(df)
-#     df = get_PET(df, pet_df, station_PET_df, year)
-
-#     # 4. Smooth the resulting daily components 
-#     df['R_mm_smooth'] = df.groupby('well_id')['R_mm'].transform(
-#         lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-#     )
-#     df['S_mm_smooth'] = df.groupby('well_id')['S_mm'].transform(
-#         lambda x: x.rolling(window=smoothing_window, min_periods=1, center=False).mean()
-#     )
-
-#     vg_lookup = vg_df.set_index('soil_texture_code').to_dict(orient='index')
-    
-#     calculated_sy_list = []
-#     calculated_et_list = []      
-
-#     for _, row in df.iterrows():
-#         current_well = row['well_id']
-        
-#         # Skip calculations if the smoothed groundwater data is missing for the day.
-#         if 'gw_00_smooth' not in row or pd.isna(row['gw_00_smooth']):
-#             calculated_sy_list.append(np.nan)
-#             calculated_et_list.append(np.nan)
-#             continue
-            
-#         wt_depth_cm = row['gw_00_smooth'] / 10.0
-        
-#         # Determine the most localized Potential Evapotranspiration (PET) value available.
-#         pet_val = row['PET_mm_day'] if 'PET_mm_day' in row else pd.NA
-#         station_pet_val = row['station_PET_mm_day'] if 'station_PET_mm_day' in row else pd.NA
-#         active_pet = pet_val if pd.notna(pet_val) else station_pet_val
-
-#         # If the water table is at or above the ground surface, bypass the soil mechanics and set ET directly to PET.
-#         if wt_depth_cm <= 0.0:
-#             calculated_sy_list.append(0.0)
-#             calculated_et_list.append(active_pet if pd.notna(active_pet) else 0.0)
-#             continue
-            
-#         well_horizons = soil_clean[soil_clean['well_id'] == current_well].copy()
-        
-#         # Skip if no soil profile data is available for this well.
-#         if well_horizons.empty:
-#             calculated_sy_list.append(np.nan)
-#             calculated_et_list.append(np.nan)
-#             continue
-
-#         active_horizon = well_horizons[
-#             (well_horizons['start_depth_cm'] <= wt_depth_cm) & 
-#             (well_horizons['stop_depth_cm'] > wt_depth_cm)
-#         ]
-        
-#         # Skip if the water table sits outside the defined soil profile depths.
-#         if active_horizon.empty:
-#             calculated_sy_list.append(np.nan)
-#             calculated_et_list.append(np.nan)
-#             continue
-
-#         # Calculate the dynamically scaled specific yield based on soil texture and drainage time.
-#         layer_sy = get_composite_sy_kinematic(wt_depth_cm, well_horizons, vg_lookup, observation_time_days=1.0)
-        
-#         # Convert the observed storage and recharge signals into physical water depth using the calculated specific yield.
-#         raw_daily_et = layer_sy * (row["R_mm_smooth"] + row["S_mm_smooth"])
-        
-#         # Prevent ET from dropping below zero due to noise or sudden positive storage fluctuations.
-#         # daily_et = max(0.0, raw_daily_et)
-        
-#         # # Cap the calculated evapotranspiration so it does not exceed the maximum atmospheric demand (PET).
-#         # if pd.notna(active_pet):
-#         #     daily_et = min(daily_et, active_pet)
-
-#         calculated_sy_list.append(layer_sy)
-#         calculated_et_list.append(raw_daily_et)
-
-#     df['Sy_star'] = calculated_sy_list 
-#     df['ET_gw_mm'] = calculated_et_list
-#     df['method_id'] = METHOD_ID
-    
-#     return df[
-#         [
-#             "date",
-#             "doy",
-#             "year",
-#             "well_id",
-#             "ET_gw_mm",
-#             "R_mm",
-#             "S_mm",
-#             "Sy_star",
-#             "method_id",
-#             "gw_00"
-#         ]
-#     ]
-
 def plot_ET_methods_side_by_side(
     compiled_ET_df: pd.DataFrame, 
     gw_df: pd.DataFrame, 
@@ -2986,6 +3472,13 @@ def plot_ET_methods_side_by_side(
         if total_rows == 1:
             axes = [axes]
             
+        # ---- Shared Sy axis range for this well ----
+        # JN Add on 12/30/26: Use the same Sy scale on every method panel 
+        #                     so they can be compared
+        sy_max = well_df['Sy_star'].max(skipna=True)
+        sy_ylim = (0.0, 1.1 * sy_max) if pd.notna(sy_max) and sy_max > 0 else (0.0, 1.0)
+        sy_axes = []   # twin axes, collected for the shared legend
+        
         fig.suptitle(f'ET_gw Method Comparison - {well_id} ({year})', fontsize=14, fontweight='bold', y=0.98)
 
         # ---- TOP N ROWS: ET METHODS ----
@@ -3009,13 +3502,13 @@ def plot_ET_methods_side_by_side(
                 
                 if d in dry_dates:
                     ax.axvspan(
-                        d_start, d_end, color='mistyrose', alpha=0.85, zorder=0,
+                        d_start, d_end, color='mistyrose', alpha=0.35, zorder=0,
                         label='Dry Well (Masked)' if not dry_labeled else ""
                     )
                     dry_labeled = True
                 elif d in precip_excluded_dates:
                     ax.axvspan(
-                        d_start, d_end, color='deepskyblue', alpha=0.35, zorder=0,
+                        d_start, d_end, color='lightsteelblue', alpha=0.25, zorder=0,
                         label='Precip / Recovery (Masked)' if not precip_labeled else ""
                     )
                     precip_labeled = True
@@ -3031,8 +3524,8 @@ def plot_ET_methods_side_by_side(
                 s_bar_heights = ET_net * s_prop
                 r_bar_heights = ET_net * r_prop
 
-                ax.bar(dates, s_bar_heights, width=0.85, color='teal', label='Storage', zorder=2)
-                ax.bar(dates, r_bar_heights, bottom=s_bar_heights, width=0.85, color='cornflowerblue', label='Recharge', zorder=2)
+                ax.bar(dates, s_bar_heights, width=0.85, color='#009ACD', alpha=0.85, label='Storage', zorder=2)
+                ax.bar(dates, r_bar_heights, bottom=s_bar_heights, width=0.85, color='deepskyblue', alpha=0.85, label='Recharge', zorder=2)
 
             # 3. Plot PET Lines
             if 'PET_well_mm_day' in method_df.columns:
@@ -3045,20 +3538,57 @@ def plot_ET_methods_side_by_side(
             ax.set_title(method_id, fontsize=11, fontweight='bold', loc='left')
             ax.set_ylabel('ET_gw (mm)')
             ax.grid(True, axis='y', linestyle=':', alpha=0.5)
+            
+            # 4. Plot Sy on a secondary (right) y-axis
+            # JN added on 12/30/26
+            # Skip methods with no Sy (e.g. Shaw_Eq17, which uses PET directly)
+            if method_df['Sy_star'].notna().any():
+                ax_sy = ax.twinx()
 
-        # Collect unique legend handles across all ET panels and place off-plot on the top right
+                # One value per day; reindex to every calendar day so the line
+                # breaks at missing days instead of connecting across gaps
+                sy_daily = method_df.groupby('date_dt')['Sy_star'].mean()
+                full_days = pd.date_range(sy_daily.index.min(),
+                                          sy_daily.index.max(), freq='D')
+                sy_daily = sy_daily.reindex(full_days)
+
+                ax_sy.plot(sy_daily.index, sy_daily.values,
+                           color='#0047ab', linewidth=1.2,
+                           marker='.', markersize=3,
+                           label='Sy (right axis)', zorder=4)
+                ax_sy.set_ylim(*sy_ylim)
+                ax_sy.set_ylabel('Sy (-)', color='#0047ab')
+                ax_sy.tick_params(axis='y', colors='#0047ab')
+                sy_axes.append(ax_sy)
+
+        # Collect unique legend handles across all ET panels 
+        # and place off-plot on the top right
         et_handles, et_labels = [], []
-        for i in range(num_methods):
-            for h, l in zip(*axes[i].get_legend_handles_labels()):
+        
+        # JN 12/30/26 changed to add Sy axes legend
+        # for i in range(num_methods):
+        #     for h, l in zip(*axes[i].get_legend_handles_labels()):
+        #         if l and l not in et_labels:
+        #             et_handles.append(h)
+        #             et_labels.append(l)
+        # axes[0].legend(
+        #     et_handles, et_labels,
+        #     loc='upper left', bbox_to_anchor=(1.01, 1.0),
+        #     frameon=True, fontsize=8.5
+        # )
+        
+        # Add Sy twin axes, and place off-plot on the top right
+        for a in list(axes[:num_methods]) + sy_axes:
+            for h, l in zip(*a.get_legend_handles_labels()):
                 if l and l not in et_labels:
                     et_handles.append(h)
                     et_labels.append(l)
         axes[0].legend(
             et_handles, et_labels,
-            loc='upper left', bbox_to_anchor=(1.01, 1.0),
+            loc='upper left', bbox_to_anchor=(1.08, 1.0),   # was 1.01: clear the Sy axis
             frameon=True, fontsize=8.5
         )
-
+        
         # ---- BOTTOM ROW: SHARED GROUNDWATER & SOIL HORIZONS ----
         ax_gw = axes[-1]
         if not well_gw.empty:
@@ -3117,12 +3647,12 @@ def plot_ET_methods_side_by_side(
 
         # Place groundwater legend completely off the plot to the right
         ax_gw.legend(
-            loc='upper left', bbox_to_anchor=(1.01, 1.0),
+            loc='upper left', bbox_to_anchor=(1.08, 1.0),
             frameon=True, fontsize=8.5
         )
 
         # Reserve right margin for off-plot legends and avoid bbox_inches='tight' canvas bloat
-        fig.subplots_adjust(left=0.07, right=0.78, top=0.93, bottom=0.08, hspace=0.28)
+        fig.subplots_adjust(left=0.07, right=0.74, top=0.93, bottom=0.08, hspace=0.28)
 
         if save_dir is not None:
             save_path = Path(save_dir)
@@ -3424,14 +3954,32 @@ def main():
     
     print("Calculating ET via White (Van Genuchten)...")
     #et_vg = estimate_ET_White_VG_Smoothed(daily_gw_df, df_soil_log, van_genuchten_df, PET_df, pet_station_df, 2025)
-    et_vg = estimate_ET_White_VG(daily_gw_df, df_soil_log, van_genuchten_df, 2025)
+    #et_vg = estimate_ET_White_VG(daily_gw_df, df_soil_log, van_genuchten_df, 2025)
+    et_vg = estimate_ET_White_VG(daily_gw_df,
+                                 df_soil_log,
+                                 van_genuchten_df,
+                                 year=2025)
+    
+    et_vg_slice = estimate_ET_White_VG_slice(daily_gw_df,
+                                             df_soil_log,
+                                             van_genuchten_df,
+                                             #FIXED_SY_CODES,
+                                             year=2025)
+    
+    # No difference with and without kinematic, probably because drain too slow.
+    # et_vg_kin = estimate_ET_White_VG_slice_kinematic(daily_gw_df,
+    #                                                  df_soil_log,
+    #                                                  van_genuchten_df,
+    #                                                  year=2025)
 
     print("Calculating ET via Shaw (Eq 17)...")
     et_shaw = estimate_ET_Shaw(daily_gw_df, df_soil_log, df_extinction, year=2025)
     
     # -- 4. COMPILE ET RESULTS --
     print("Compiling all ET results...")
-    compiled_ET_df = pd.concat([et_const, et_wavg, et_duke, et_vg, et_shaw], ignore_index=True)
+    compiled_ET_df = pd.concat([et_const, et_wavg, et_duke, 
+                                et_vg, et_vg_slice,
+                                et_shaw], ignore_index=True)
     
     # -- 5. FILTER ET ESTIMATES --
     ET_no_rain = filter_ET_by_precip(
